@@ -238,6 +238,11 @@ impl<'a> HirLowerer<'a> {
                 cond: Box::new(self.lower_expr(cond)),
                 body: self.lower_block(body),
             },
+            ast::Expr::Loop(body) => HirExpr::Loop {
+                body: self.lower_block(body),
+            },
+            ast::Expr::Break => HirExpr::Break,
+            ast::Expr::Next => HirExpr::Next,
             ast::Expr::Return(e) => HirExpr::Return(Some(Box::new(self.lower_expr(e)))),
             ast::Expr::Zone { name, body } => HirExpr::Zone {
                 name: name.clone(),
@@ -707,5 +712,26 @@ mod tests {
             Box::new(ast::Expr::Literal(ast::Literal::Int(2))),
         );
         assert!(matches!(lowerer.lower_expr(&binary), HirExpr::Binary(..)));
+
+        let loop_expr = ast::Expr::Loop(ast::Block {
+            stmts: vec![
+                ast::Stmt::Expr(ast::Expr::Next),
+                ast::Stmt::Expr(ast::Expr::Break),
+            ],
+            expr: None,
+            span: sp(208),
+        });
+        assert!(matches!(
+            lowerer.lower_expr(&loop_expr),
+            HirExpr::Loop { .. }
+        ));
+        assert!(matches!(
+            lowerer.lower_expr(&ast::Expr::Break),
+            HirExpr::Break
+        ));
+        assert!(matches!(
+            lowerer.lower_expr(&ast::Expr::Next),
+            HirExpr::Next
+        ));
     }
 }

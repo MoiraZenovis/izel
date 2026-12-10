@@ -120,6 +120,11 @@ pub enum HirExpr {
         cond: Box<HirExpr>,
         body: HirBlock,
     },
+    Loop {
+        body: HirBlock,
+    },
+    Break,
+    Next,
     Return(Option<Box<HirExpr>>),
     Zone {
         name: String,

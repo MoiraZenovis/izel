@@ -15,6 +15,7 @@ pub struct MirLowerer {
     vars: HashMap<DefId, Local>,
     pub check_contracts: bool,
     current_ensures: Vec<HirExpr>,
+    loop_stack: Vec<(BlockId, BlockId)>,
 }
 
 impl Default for MirLowerer {
@@ -36,11 +37,13 @@ impl MirLowerer {
             vars: HashMap::new(),
             check_contracts: false,
             current_ensures: Vec::new(),
+            loop_stack: Vec::new(),
         }
     }
 
     pub fn lower_forge(&mut self, forge: &HirForge) -> MirBody {
         self.vars.clear();
+        self.loop_stack.clear();
         self.current_ensures = forge.ensures.clone();
         self.body.arg_count = forge.params.len();
         self.forge_name = forge.name.clone();
@@ -426,7 +429,9 @@ impl MirLowerer {
                     Some(Terminator::SwitchInt(cond_op, vec![(1, body_id)], exit_id));
 
                 self.current_block = body_id;
+                self.loop_stack.push((cond_id, exit_id));
                 self.lower_block(body);
+                self.loop_stack.pop();
                 if self.body.blocks[self.current_block].terminator.is_none() {
                     self.body.blocks.add_edge(
                         self.current_block,
@@ -438,6 +443,62 @@ impl MirLowerer {
                 }
 
                 self.current_block = exit_id;
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
+            HirExpr::Loop { body } => {
+                let body_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+                let exit_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+
+                self.body
+                    .blocks
+                    .add_edge(self.current_block, body_id, ControlFlow::Unconditional);
+                self.body.blocks[self.current_block].terminator = Some(Terminator::Goto(body_id));
+
+                self.current_block = body_id;
+                self.loop_stack.push((body_id, exit_id));
+                self.lower_block(body);
+                self.loop_stack.pop();
+                if self.body.blocks[self.current_block].terminator.is_none() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        body_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(body_id));
+                }
+
+                self.current_block = exit_id;
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
+            HirExpr::Break => {
+                if let Some(&(_, exit_id)) = self.loop_stack.last() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        exit_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(exit_id));
+                }
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
+            HirExpr::Next => {
+                if let Some(&(continue_id, _)) = self.loop_stack.last() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        continue_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(continue_id));
+                }
                 Rvalue::Use(Operand::Constant(Constant::Bool(false)))
             }
         }
@@ -1028,5 +1089,47 @@ mod tests {
                     && args.len() == 1
                     && requires.len() == 1
         ));
+    }
+
+    #[test]
+    fn test_lower_loop_break_and_next() {
+        let mut lowerer = MirLowerer::new();
+
+        // Outside a loop, Break and Next are no-ops on terminators.
+        let _ = lowerer.lower_expr(&HirExpr::Break);
+        let _ = lowerer.lower_expr(&HirExpr::Next);
+
+        // Infinite loop that falls through back to its body block.
+        let fallthrough_loop = HirExpr::Loop {
+            body: HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&fallthrough_loop);
+
+        // Loop with explicit break exits to exit_id without overwriting terminator.
+        let breaking_loop = HirExpr::Loop {
+            body: HirBlock {
+                stmts: vec![HirStmt::Expr(HirExpr::Break)],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&breaking_loop);
+
+        // While loop with next jumps back to cond_id.
+        let next_while = HirExpr::While {
+            cond: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+            body: HirBlock {
+                stmts: vec![HirStmt::Expr(HirExpr::Next)],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&next_while);
+
+        assert!(lowerer.body.blocks.node_count() >= 7);
     }
 }
