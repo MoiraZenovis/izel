@@ -332,6 +332,7 @@ mod tests {
         assert_eq!(formatter.output, blank_once);
 
         // dedent branch where indent level is > 0.
+        formatter.dedent();
         formatter.indent();
         formatter.dedent();
         assert_eq!(formatter.indent_level, 0);
