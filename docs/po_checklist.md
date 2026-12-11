@@ -19,15 +19,15 @@ Key alignment notes:
 - Crate-level integration coverage now uses concrete tests; remaining gap to 100% coverage is tracked explicitly in `docs/tests_checklist.md`.
 
 ## 1. Identity & Vision
-- [ ] The Name
-- [ ] The Mission
-- [ ] Core Promises
+- [x] The Name
+- [x] The Mission
+- [x] Core Promises
 
 ## 2. What Makes Izel Truly Unique
-- [ ] The Seven Pillars of Uniqueness
+- [x] The Seven Pillars of Uniqueness
 
 ## 3. Design Philosophy
-- [ ] The Twelve Principles of Izel
+- [x] The Twelve Principles of Izel
 
 ## 4. Lexical Structure & Notation
 - [x] 4.1 File Extension (`.iz`, `.izm`)

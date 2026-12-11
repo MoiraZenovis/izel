@@ -147,6 +147,7 @@ fn main() -> Result<()> {
                         }
                     }
                     if f.body.is_some() {
+                        izel_mir::optim::ConstFold::run(&mut mir);
                         izel_mir::optim::PipelineFusion::run(&mut mir);
                         izel_mir::optim::Licm::run(&mut mir);
                         izel_mir::optim::Dce::run(&mut mir);

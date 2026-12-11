@@ -1,6 +1,50 @@
 use crate::*;
 use std::collections::HashSet;
 
+pub struct ConstFold;
+
+impl ConstFold {
+    pub fn run(body: &mut MirBody) {
+        for block in body.blocks.node_weights_mut() {
+            for instr in &mut block.instructions {
+                if let Instruction::Assign(_, rv) = instr {
+                    match rv {
+                        Rvalue::Binary(
+                            op,
+                            Operand::Constant(Constant::Int(a)),
+                            Operand::Constant(Constant::Int(b)),
+                        ) => {
+                            let folded = match op {
+                                BinOp::Add => Some(Constant::Int(a.wrapping_add(*b))),
+                                BinOp::Sub => Some(Constant::Int(a.wrapping_sub(*b))),
+                                BinOp::Mul => Some(Constant::Int(a.wrapping_mul(*b))),
+                                BinOp::Div if *b != 0 => Some(Constant::Int(a.wrapping_div(*b))),
+                                BinOp::Eq => Some(Constant::Bool(a == b)),
+                                BinOp::Ne => Some(Constant::Bool(a != b)),
+                                BinOp::Lt => Some(Constant::Bool(a < b)),
+                                BinOp::Le => Some(Constant::Bool(a <= b)),
+                                BinOp::Gt => Some(Constant::Bool(a > b)),
+                                BinOp::Ge => Some(Constant::Bool(a >= b)),
+                                _ => None,
+                            };
+                            if let Some(c) = folded {
+                                *rv = Rvalue::Use(Operand::Constant(c));
+                            }
+                        }
+                        Rvalue::Unary(UnOp::Neg, Operand::Constant(Constant::Int(a))) => {
+                            *rv = Rvalue::Use(Operand::Constant(Constant::Int(a.wrapping_neg())));
+                        }
+                        Rvalue::Unary(UnOp::Not, Operand::Constant(Constant::Bool(b))) => {
+                            *rv = Rvalue::Use(Operand::Constant(Constant::Bool(!*b)));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub struct Dce;
 
 impl Dce {

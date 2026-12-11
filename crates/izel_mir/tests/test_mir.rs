@@ -1,4 +1,4 @@
-use izel_mir::optim::{Dce, Licm, PipelineFusion};
+use izel_mir::optim::{ConstFold, Dce, Licm, PipelineFusion};
 use izel_mir::{BasicBlock, ControlFlow};
 use izel_mir::{
     BinOp, Constant, Instruction, Local, LocalData, MirBody, Operand, Rvalue, Terminator, UnOp,
@@ -454,4 +454,65 @@ fn tco_rewrites_recursive_self_tail_call_to_header_loop() {
     }
     assert!(has_goto_entry, "tail call should jump back to entry header");
     assert!(!has_recursive_call, "tail call should not emit a stack call");
+}
+
+#[test]
+fn const_fold_evaluates_integer_and_boolean_constants() {
+    let mut body = MirBody::new();
+    for idx in 0..4 {
+        body.locals.push(LocalData {
+            name: format!("c{idx}"),
+            ty: Type::Prim(PrimType::I32),
+        });
+    }
+
+    let entry = body.entry;
+    let block = body.blocks.node_weight_mut(entry).unwrap();
+    block.instructions.push(Instruction::Assign(
+        Local(0),
+        Rvalue::Binary(
+            BinOp::Add,
+            Operand::Constant(Constant::Int(2)),
+            Operand::Constant(Constant::Int(3)),
+        ),
+    ));
+    block.instructions.push(Instruction::Assign(
+        Local(1),
+        Rvalue::Binary(
+            BinOp::Div,
+            Operand::Constant(Constant::Int(10)),
+            Operand::Constant(Constant::Int(2)),
+        ),
+    ));
+    block.instructions.push(Instruction::Assign(
+        Local(2),
+        Rvalue::Unary(UnOp::Neg, Operand::Constant(Constant::Int(7))),
+    ));
+    block.instructions.push(Instruction::Assign(
+        Local(3),
+        Rvalue::Unary(UnOp::Not, Operand::Constant(Constant::Bool(false))),
+    ));
+
+    ConstFold::run(&mut body);
+
+    let instrs = &body.blocks[entry].instructions;
+    assert!(matches!(
+        instrs[0],
+        Instruction::Assign(Local(0), Rvalue::Use(Operand::Constant(Constant::Int(5))))
+    ));
+    assert!(matches!(
+        instrs[1],
+        Instruction::Assign(Local(1), Rvalue::Use(Operand::Constant(Constant::Int(5))))
+    ));
+    assert!(matches!(
+        instrs[2],
+        Instruction::Assign(Local(2), Rvalue::Use(Operand::Constant(Constant::Int(-7))))
+    ));
+    assert!(matches!(
+        instrs[3],
+        Instruction::Assign(
+            Local(3),
+            Rvalue::Use(Operand::Constant(Constant::Bool(true)))
+        )
+    ));
 }
