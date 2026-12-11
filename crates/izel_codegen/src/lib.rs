@@ -643,7 +643,61 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 // OK block: continue
                 self.builder.position_at_end(ok_bb);
             }
-            _ => {}
+            Instruction::ZoneEnter(name) | Instruction::ZoneExit(name) => {
+                let fn_name = if matches!(inst, Instruction::ZoneEnter(_)) {
+                    "_iz_zone_enter"
+                } else {
+                    "_iz_zone_exit"
+                };
+                let helper = if let Some(existing) = self.module.get_function(fn_name) {
+                    existing
+                } else {
+                    let ptr_ty = self
+                        .context
+                        .i8_type()
+                        .ptr_type(inkwell::AddressSpace::default());
+                    let fn_ty = self.context.void_type().fn_type(&[ptr_ty.into()], false);
+                    let f = self.module.add_function(
+                        fn_name,
+                        fn_ty,
+                        Some(inkwell::module::Linkage::Internal),
+                    );
+                    let entry = self.context.append_basic_block(f, "entry");
+                    let temp_builder = self.context.create_builder();
+                    temp_builder.position_at_end(entry);
+                    temp_builder.build_return(None)?;
+                    f
+                };
+                let label = self.builder.build_global_string_ptr(name, "zone_name")?;
+                self.builder
+                    .build_call(helper, &[label.as_pointer_value().into()], "")?;
+            }
+            Instruction::StorageLive(local) | Instruction::StorageDead(local) => {
+                let intrinsic_name = if matches!(inst, Instruction::StorageLive(_)) {
+                    "llvm.lifetime.start.p0"
+                } else {
+                    "llvm.lifetime.end.p0"
+                };
+                let ptr_ty = self
+                    .context
+                    .i8_type()
+                    .ptr_type(inkwell::AddressSpace::default());
+                let i64_ty = self.context.i64_type();
+                let intrinsic = if let Some(existing) = self.module.get_function(intrinsic_name) {
+                    existing
+                } else {
+                    let fn_ty = self
+                        .context
+                        .void_type()
+                        .fn_type(&[i64_ty.into(), ptr_ty.into()], false);
+                    self.module.add_function(intrinsic_name, fn_ty, None)
+                };
+                if let Some(&ptr) = self.locals.get(local) {
+                    let size = i64_ty.const_all_ones();
+                    self.builder
+                        .build_call(intrinsic, &[size.into(), ptr.into()], "")?;
+                }
+            }
         }
         Ok(())
     }
@@ -1798,6 +1852,114 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             println!("----------------------");
             Ok(res)
         }
+    }
+
+    pub fn ensure_c_main_wrapper(&self) -> Result<()> {
+        if self.module.get_function("main").is_some() {
+            return Ok(());
+        }
+        let Some(iz_main) = self.module.get_function("_iz_main") else {
+            return Ok(());
+        };
+        let i32_ty = self.context.i32_type();
+        let main_ty = i32_ty.fn_type(&[], false);
+        let c_main = self.module.add_function("main", main_ty, None);
+        let entry = self.context.append_basic_block(c_main, "entry");
+        let builder = self.context.create_builder();
+        builder.position_at_end(entry);
+        let call = builder.build_call(iz_main, &[], "iz_main_ret")?;
+        let ret_val = match call.try_as_basic_value().left() {
+            Some(val) if val.is_int_value() => {
+                let int_val = val.into_int_value();
+                if int_val.get_type().get_bit_width() == 32 {
+                    int_val
+                } else {
+                    builder.build_int_truncate_or_bit_cast(int_val, i32_ty, "ret_i32")?
+                }
+            }
+            _ => i32_ty.const_zero(),
+        };
+        builder.build_return(Some(&ret_val))?;
+        Ok(())
+    }
+
+    pub fn emit_to_file(
+        &self,
+        path: &std::path::Path,
+        file_type: inkwell::targets::FileType,
+        target_triple: Option<&str>,
+        target_cpu: Option<&str>,
+        opt_level: inkwell::OptimizationLevel,
+        lto: bool,
+    ) -> Result<()> {
+        use inkwell::passes::PassBuilderOptions;
+        use inkwell::targets::{
+            CodeModel, InitializationConfig, RelocMode, Target, TargetMachine, TargetTriple,
+        };
+
+        Target::initialize_all(&InitializationConfig::default());
+        let triple = match target_triple {
+            Some(t) => TargetTriple::create(t),
+            None => TargetMachine::get_default_triple(),
+        };
+        let target = Target::from_triple(&triple).map_err(|e| {
+            anyhow!(
+                "LLVM target error for '{}': {}",
+                triple.as_str().to_string_lossy(),
+                e
+            )
+        })?;
+        let cpu = target_cpu.unwrap_or("generic");
+        let target_machine = target
+            .create_target_machine(
+                &triple,
+                cpu,
+                "",
+                opt_level,
+                RelocMode::PIC,
+                CodeModel::Default,
+            )
+            .expect("valid target should create TargetMachine");
+
+        self.module
+            .set_data_layout(&target_machine.get_target_data().get_data_layout());
+        self.module.set_triple(&triple);
+
+        if lto || opt_level != inkwell::OptimizationLevel::None {
+            let pass_pipeline = if lto || opt_level == inkwell::OptimizationLevel::Aggressive {
+                "default<O3>"
+            } else if opt_level == inkwell::OptimizationLevel::Default {
+                "default<O2>"
+            } else {
+                "default<O1>"
+            };
+            let pass_opts = PassBuilderOptions::create();
+            self.module
+                .run_passes(pass_pipeline, &target_machine, pass_opts)
+                .expect("LLVM pass pipeline should succeed");
+        }
+
+        target_machine
+            .write_to_file(&self.module, file_type, path)
+            .map_err(|e| anyhow!("LLVM write_to_file failed: {}", e))?;
+        Ok(())
+    }
+
+    pub fn link_executable(
+        obj_path: &std::path::Path,
+        out_path: &std::path::Path,
+        strip: bool,
+    ) -> Result<()> {
+        let mut cmd = std::process::Command::new("cc");
+        cmd.arg(obj_path).arg("-o").arg(out_path);
+        if strip {
+            cmd.arg("-s");
+        }
+        let status = cmd.status()?;
+        if !status.success() {
+            return Err(anyhow!("Linker `cc` failed with status {}", status));
+        }
+        Ok(())
     }
 }
 
@@ -3477,5 +3639,140 @@ mod tests {
         // run_jit without _iz_main
         assert!(codegen.run_jit().is_err());
         Ok(())
+    }
+
+    #[test]
+    fn codegen_emits_zone_and_storage_markers_and_native_outputs() {
+        use inkwell::targets::FileType;
+        use inkwell::OptimizationLevel;
+        use izel_mir::{
+            BasicBlock, Constant, Instruction, Local, LocalData, MirBody, Operand, Rvalue,
+            Terminator,
+        };
+        use izel_typeck::type_system::{PrimType, Type};
+
+        let ctx = Context::create();
+        let cg = Codegen::new(&ctx, "zone_mod", "");
+        let i32_ty = ctx.i32_type();
+        let fn_ty = i32_ty.fn_type(&[], false);
+        let func = cg.module.add_function("_iz_main", fn_ty, None);
+
+        let mut body = MirBody::new();
+        body.locals.push(LocalData {
+            name: "ret".into(),
+            ty: Type::Prim(PrimType::I32),
+        });
+        body.locals.push(LocalData {
+            name: "x".into(),
+            ty: Type::Prim(PrimType::I32),
+        });
+        let entry = body.entry;
+        body.blocks[entry] = BasicBlock {
+            instructions: vec![
+                Instruction::ZoneEnter("scratch".into()),
+                Instruction::ZoneEnter("scratch".into()),
+                Instruction::StorageLive(Local(1)),
+                Instruction::StorageLive(Local(1)),
+                Instruction::Assign(Local(1), Rvalue::Use(Operand::Constant(Constant::Int(42)))),
+                Instruction::StorageDead(Local(1)),
+                Instruction::StorageLive(Local(99)),
+                Instruction::ZoneExit("scratch".into()),
+            ],
+            terminator: Some(Terminator::Return(Some(Operand::Copy(Local(1))))),
+        };
+
+        let mut mir_cg = MirCodegen::new(&ctx, &cg.module, &cg.builder);
+        mir_cg.gen_mir_body(func, &body).unwrap();
+        cg.ensure_c_main_wrapper().unwrap();
+        // Second call hits existing "main"
+        cg.ensure_c_main_wrapper().unwrap();
+
+        let ir = cg.emit_llvm_ir();
+        assert!(ir.contains("_iz_zone_enter"));
+        assert!(ir.contains("_iz_zone_exit"));
+        assert!(ir.contains("llvm.lifetime.start.p0"));
+        assert!(ir.contains("llvm.lifetime.end.p0"));
+
+        let tmp_dir = std::env::temp_dir();
+        let obj_path = tmp_dir.join(format!("izel_cg_test_{}.o", std::process::id()));
+        let asm_path = tmp_dir.join(format!("izel_cg_test_{}.s", std::process::id()));
+        let bin_path = tmp_dir.join(format!("izel_cg_test_{}_bin", std::process::id()));
+
+        cg.emit_to_file(
+            &asm_path,
+            FileType::Assembly,
+            None,
+            Some("generic"),
+            OptimizationLevel::Less,
+            false,
+        )
+        .unwrap();
+        cg.emit_to_file(
+            &obj_path,
+            FileType::Object,
+            None,
+            None,
+            OptimizationLevel::Default,
+            true,
+        )
+        .unwrap();
+        Codegen::link_executable(&obj_path, &bin_path, true).unwrap();
+
+        let status = std::process::Command::new(&bin_path).status().unwrap();
+        assert_eq!(status.code(), Some(42));
+
+        assert!(cg
+            .emit_to_file(
+                std::path::Path::new("/nonexistent_izel_dir_xyz/out.o"),
+                FileType::Object,
+                None,
+                None,
+                OptimizationLevel::None,
+                false
+            )
+            .is_err());
+        // Error paths
+        assert!(cg
+            .emit_to_file(
+                &obj_path,
+                FileType::Object,
+                Some("invalid-unknown-triple-xyz"),
+                None,
+                OptimizationLevel::Aggressive,
+                false
+            )
+            .is_err());
+        assert!(
+            Codegen::link_executable(&tmp_dir.join("missing_nonexistent.o"), &bin_path, false)
+                .is_err()
+        );
+
+        let _ = std::fs::remove_file(&obj_path);
+        let _ = std::fs::remove_file(&asm_path);
+        let _ = std::fs::remove_file(&bin_path);
+    }
+
+    #[test]
+    fn ensure_c_main_wrapper_handles_missing_void_and_i64_main() {
+        let ctx = Context::create();
+        // Missing _iz_main
+        let cg_empty = Codegen::new(&ctx, "empty", "");
+        cg_empty.ensure_c_main_wrapper().unwrap();
+
+        // Void _iz_main
+        let cg_void = Codegen::new(&ctx, "void_m", "");
+        cg_void
+            .module
+            .add_function("_iz_main", ctx.void_type().fn_type(&[], false), None);
+        cg_void.ensure_c_main_wrapper().unwrap();
+        assert!(cg_void.module.get_function("main").is_some());
+
+        // i64 _iz_main
+        let cg_i64 = Codegen::new(&ctx, "i64_m", "");
+        cg_i64
+            .module
+            .add_function("_iz_main", ctx.i64_type().fn_type(&[], false), None);
+        cg_i64.ensure_c_main_wrapper().unwrap();
+        assert!(cg_i64.module.get_function("main").is_some());
     }
 }

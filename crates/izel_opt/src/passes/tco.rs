@@ -1,13 +1,15 @@
-use crate::Pass;
+use crate::pass::Pass;
+use izel_mir::optim::Tco;
+use izel_mir::MirBody;
 
 pub struct TcoPass;
 
-impl<IR> Pass<IR> for TcoPass {
+impl Pass<MirBody> for TcoPass {
     fn name(&self) -> &str {
         "tco"
     }
 
-    fn run(&self, _ir: &mut IR) -> bool {
-        false
+    fn run(&self, ir: &mut MirBody) -> bool {
+        Tco::run_changed(ir)
     }
 }

@@ -437,7 +437,7 @@ fn cli_real_execution_paths_cover_build_run_doc_lint_bench_and_audit() {
         .current_dir(&root)
         .output()
         .expect("run with forwarded args");
-    assert!(!run_forwarded.status.success());
+    assert!(run_forwarded.status.success());
 
     let ok_build = Command::new(izel_bin)
         .args(["build", "--release", "--target", "x86_64-unknown-linux-gnu"])
@@ -500,11 +500,18 @@ exit 0
         std::env::var("PATH").unwrap_or_default()
     );
 
-    // doc --open when target/doc/index.html is missing
+    // doc --open when target/doc/index.html is missing (Cargo layout where mock cargo creates nothing)
+    let cargo_doc_dir = root.join("cargo_doc_missing");
+    fs::create_dir_all(&cargo_doc_dir).expect("create cargo_doc_dir");
+    fs::write(
+        cargo_doc_dir.join("Cargo.toml"),
+        "[package]\nname = \"doc_missing\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write Cargo.toml");
     let doc_missing = Command::new(izel_bin)
         .args(["doc", "--open"])
         .env("PATH", &path_env)
-        .current_dir(&root)
+        .current_dir(&cargo_doc_dir)
         .output()
         .expect("doc --open missing");
     assert!(!doc_missing.status.success());
@@ -641,6 +648,290 @@ exit 0
         assert!(!sig_out.status.success());
         let sig_err = String::from_utf8_lossy(&sig_out.stderr);
         assert!(sig_err.contains("signal"), "unexpected stderr: {sig_err}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_izel_layout_commands_cover_all_native_paths() {
+    let _guard = lock_exec();
+    let root = unique_temp_path("izel_native_cmds");
+    fs::create_dir_all(root.join("src/sub")).unwrap();
+    fs::write(
+        root.join("Izel.toml"),
+        "[package]\nname = \"native_demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.iz"),
+        "/// Main entry\nforge BadName() {}\nforge main() { give 0 }\n",
+    )
+    .unwrap();
+
+    let izel_bin = env!("CARGO_BIN_EXE_izel");
+
+    // 1. run -- arg1 in dry-run and real mode
+    let dry_run = Command::new(izel_bin)
+        .args(["run", "--", "arg1", "arg2"])
+        .env("IZEL_PM_DRY_RUN", "1")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(dry_run.status.success());
+
+    let real_run = Command::new(izel_bin)
+        .args(["run", "--", "arg1", "arg2"])
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(real_run.status.success());
+
+    // 2. check
+    let check_out = Command::new(izel_bin)
+        .arg("check")
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(check_out.status.success());
+
+    // 3. test (fallback to src, then tests/ with filter)
+    let test_src = Command::new(izel_bin)
+        .arg("test")
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(test_src.status.success());
+
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(root.join("tests/basic.iz"), "forge main() { give 0 }\n").unwrap();
+    let test_filtered = Command::new(izel_bin)
+        .args(["test", "basic"])
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(test_filtered.status.success());
+
+    // 4. bench (fallback to src, then benches/ with filter)
+    let bench_src = Command::new(izel_bin)
+        .arg("bench")
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(bench_src.status.success());
+
+    fs::create_dir_all(root.join("benches")).unwrap();
+    fs::write(root.join("benches/perf.iz"), "forge main() { give 0 }\n").unwrap();
+    let bench_filtered = Command::new(izel_bin)
+        .args(["bench", "perf"])
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(bench_filtered.status.success());
+
+    // 5. fmt --check fail, fmt rewrite, fmt --check pass
+    fs::write(
+        root.join("src/sub/unfmt.iz"),
+        "forge   helper(  )   {   give   1  }",
+    )
+    .unwrap();
+    let fmt_check_fail = Command::new(izel_bin)
+        .args(["fmt", "--check"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!fmt_check_fail.status.success());
+
+    let fmt_write = Command::new(izel_bin)
+        .arg("fmt")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(fmt_write.status.success());
+
+    let fmt_check_ok = Command::new(izel_bin)
+        .args(["fmt", "--check"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(fmt_check_ok.status.success());
+
+    // 6. lint
+    let lint_out = Command::new(izel_bin)
+        .arg("lint")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(lint_out.status.success());
+    let lint_stdout = String::from_utf8_lossy(&lint_out.stdout);
+    assert!(lint_stdout.contains("snake_case") || lint_stdout.contains("empty body"));
+
+    // 7. doc
+    let doc_out = Command::new(izel_bin)
+        .arg("doc")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(doc_out.status.success());
+    assert!(root.join("target/doc/index.html").exists());
+
+    // 8. clean (when target exists and when target does not exist)
+    let clean_out = Command::new(izel_bin)
+        .arg("clean")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(clean_out.status.success());
+    assert!(!root.join("target").exists());
+
+    let clean_noop = Command::new(izel_bin)
+        .arg("clean")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(clean_noop.status.success());
+
+    // 9. Cover non-.iz file in src/, test filter miss, Cargo-layout bench filter + lint fallback, and fs error paths
+    fs::write(root.join("src/note.txt"), "ignore me").unwrap();
+    let test_miss = Command::new(izel_bin)
+        .args(["test", "nonexistent_filter"])
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(test_miss.status.success());
+
+    // Cargo-layout bench with filter and lint fallback
+    let cargo_proj = root.join("cargo_proj");
+    fs::create_dir_all(cargo_proj.join("bin")).unwrap();
+    fs::write(
+        cargo_proj.join("Cargo.toml"),
+        "[package]\nname = \"cargo_proj\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mock_cargo = cargo_proj.join("bin/cargo");
+        fs::write(
+            &mock_cargo,
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--workspace\" ]; then exit 1; fi\ndone\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&mock_cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let cargo_path = format!(
+        "{}:{}",
+        cargo_proj.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let cargo_bench = Command::new(izel_bin)
+        .args(["bench", "my_filter"])
+        .env("PATH", &cargo_path)
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&cargo_proj)
+        .output()
+        .unwrap();
+    assert!(cargo_bench.status.success());
+
+    let cargo_lint = Command::new(izel_bin)
+        .arg("lint")
+        .env("PATH", &cargo_path)
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&cargo_proj)
+        .output()
+        .unwrap();
+    assert!(cargo_lint.status.success());
+
+    // FS error paths on Izel layout
+    // a) target is a file -> run_izel_with_args create_dir_all fails, doc create_dir_all fails
+    fs::write(root.join("target"), "not a dir").unwrap();
+    let run_target_file = Command::new(izel_bin)
+        .args(["run", "--", "a"])
+        .env_remove("IZEL_PM_DRY_RUN")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!run_target_file.status.success());
+
+    let doc_target_file = Command::new(izel_bin)
+        .arg("doc")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!doc_target_file.status.success());
+    fs::remove_file(root.join("target")).unwrap();
+
+    // b) target/doc/index.html is a directory -> doc write fails
+    fs::create_dir_all(root.join("target/doc/index.html")).unwrap();
+    let doc_write_err = Command::new(izel_bin)
+        .arg("doc")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!doc_write_err.status.success());
+    fs::remove_dir_all(root.join("target")).unwrap();
+
+    // c) read-only src file -> fmt read and write error paths
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_file = root.join("src/ro_unfmt.iz");
+        fs::write(&ro_file, "forge   ro()   {   give   0  }").unwrap();
+        fs::set_permissions(&ro_file, fs::Permissions::from_mode(0o444)).unwrap();
+        let fmt_write_err = Command::new(izel_bin)
+            .arg("fmt")
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(!fmt_write_err.status.success());
+
+        fs::set_permissions(&ro_file, fs::Permissions::from_mode(0o000)).unwrap();
+        let fmt_read_err = Command::new(izel_bin)
+            .arg("fmt")
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(!fmt_read_err.status.success());
+        let lint_read_err = Command::new(izel_bin)
+            .arg("lint")
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(!lint_read_err.status.success());
+        fs::set_permissions(&ro_file, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_file(&ro_file).unwrap();
+
+        // d) clean error when target is a non-removable dir (parent read-only or target has ro parent)
+        let ro_clean_proj = root.join("ro_clean_proj");
+        fs::create_dir_all(ro_clean_proj.join("target/sub")).unwrap();
+        fs::write(
+            ro_clean_proj.join("Izel.toml"),
+            "[package]\nname = \"ro_clean\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(
+            ro_clean_proj.join("target"),
+            fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        let clean_err = Command::new(izel_bin)
+            .arg("clean")
+            .current_dir(&ro_clean_proj)
+            .output()
+            .unwrap();
+        assert!(!clean_err.status.success());
+        fs::set_permissions(
+            ro_clean_proj.join("target"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
     }
 
     let _ = fs::remove_dir_all(&root);

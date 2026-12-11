@@ -426,3 +426,99 @@ fn cli_target_triple_sets_llvm_module_triple_and_rejects_jit() {
 
     let _ = fs::remove_file(src_path);
 }
+
+#[test]
+fn cli_native_emission_and_session_flags_work() {
+    let src = temp_file("iz", "forge main() -> int { give 42 }");
+    let src_arg = src.to_str().unwrap();
+
+    let obj_path = src.with_extension("o");
+    let asm_path = src.with_extension("s");
+    let bin_path = src.with_extension("out");
+
+    let obj_out = run_izelc(&[
+        "--emit",
+        "obj",
+        "-O",
+        "1",
+        "-o",
+        obj_path.to_str().unwrap(),
+        src_arg,
+    ]);
+    assert!(obj_out.status.success(), "{:?}", obj_out);
+    assert!(obj_path.exists());
+
+    let asm_out = run_izelc(&[
+        "--emit",
+        "asm",
+        "-O",
+        "2",
+        "--target-cpu",
+        "generic",
+        "-o",
+        asm_path.to_str().unwrap(),
+        src_arg,
+    ]);
+    assert!(asm_out.status.success(), "{:?}", asm_out);
+    assert!(asm_path.exists());
+
+    let bin_out = run_izelc(&[
+        "--emit",
+        "bin",
+        "-O",
+        "3",
+        "--lto",
+        "--strip",
+        "--no-std",
+        "--check-effects",
+        "--keep-witnesses",
+        "-o",
+        bin_path.to_str().unwrap(),
+        src_arg,
+    ]);
+    assert!(bin_out.status.success(), "{:?}", bin_out);
+    let exec_status = Command::new(&bin_path).status().unwrap();
+    assert_eq!(exec_status.code(), Some(42));
+
+    // Default -o without --emit produces executable
+    let default_bin = src.with_extension("default_bin");
+    let def_out = run_izelc(&["--debug", "-o", default_bin.to_str().unwrap(), src_arg]);
+    assert!(def_out.status.success(), "{:?}", def_out);
+    let def_status = Command::new(&default_bin).status().unwrap();
+    assert_eq!(def_status.code(), Some(42));
+
+    // Error format json and invalid error format
+    let bad_src = temp_file("iz", "forge main() -> i32 { true }");
+    let json_err = run_izelc(&["--error-format", "json", bad_src.to_str().unwrap()]);
+    assert!(!json_err.status.success());
+    assert!(String::from_utf8_lossy(&json_err.stderr).contains("\"severity\":\"error\""));
+
+    let bad_fmt = run_izelc(&["--error-format", "xml", src_arg]);
+    assert!(!bad_fmt.status.success());
+
+    let _ = fs::remove_file(&src);
+    let _ = fs::remove_file(&bad_src);
+    let _ = fs::remove_file(&obj_path);
+    let _ = fs::remove_file(&asm_path);
+    let _ = fs::remove_file(&bin_path);
+    let _ = fs::remove_file(&default_bin);
+}
+
+#[test]
+fn cli_emit_obj_asm_bin_default_paths_and_opt_loop() {
+    let src = temp_file(
+        "iz",
+        "forge main() -> int { ~ x = 0; ~ i = 0; while i < 3 { i = i + 1; x = 10; } give x }",
+    );
+    let src_arg = src.to_str().unwrap();
+
+    for stage in ["obj", "asm", "bin"] {
+        let out = run_izelc(&["--emit", stage, "-O", "2", src_arg]);
+        assert!(out.status.success(), "--emit {} failed: {:?}", stage, out);
+    }
+
+    let _ = fs::remove_file(&src);
+    let _ = fs::remove_file(src.with_extension("o"));
+    let _ = fs::remove_file(src.with_extension("s"));
+    let _ = fs::remove_file(src.with_extension(""));
+}

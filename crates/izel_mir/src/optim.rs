@@ -1,10 +1,15 @@
 use crate::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct ConstFold;
 
 impl ConstFold {
     pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut changed = false;
         for block in body.blocks.node_weights_mut() {
             for instr in &mut block.instructions {
                 if let Instruction::Assign(_, rv) = instr {
@@ -29,19 +34,23 @@ impl ConstFold {
                             };
                             if let Some(c) = folded {
                                 *rv = Rvalue::Use(Operand::Constant(c));
+                                changed = true;
                             }
                         }
                         Rvalue::Unary(UnOp::Neg, Operand::Constant(Constant::Int(a))) => {
                             *rv = Rvalue::Use(Operand::Constant(Constant::Int(a.wrapping_neg())));
+                            changed = true;
                         }
                         Rvalue::Unary(UnOp::Not, Operand::Constant(Constant::Bool(b))) => {
                             *rv = Rvalue::Use(Operand::Constant(Constant::Bool(!*b)));
+                            changed = true;
                         }
                         _ => {}
                     }
                 }
             }
         }
+        changed
     }
 }
 
@@ -49,6 +58,11 @@ pub struct Dce;
 
 impl Dce {
     pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut any_changed = false;
         let mut changed = true;
         while changed {
             changed = false;
@@ -82,6 +96,7 @@ impl Dce {
                     if remove {
                         block.instructions.remove(i);
                         changed = true;
+                        any_changed = true;
                     } else {
                         i += 1;
                     }
@@ -101,11 +116,17 @@ impl Dce {
         }
 
         for idx in body.blocks.node_indices().collect::<Vec<_>>() {
-            if !reachable.contains(&idx) {
+            if !reachable.contains(&idx)
+                && (!body.blocks[idx].instructions.is_empty()
+                    || body.blocks[idx].terminator.is_some())
+            {
                 body.blocks[idx].instructions.clear();
                 body.blocks[idx].terminator = None;
+                any_changed = true;
             }
         }
+
+        any_changed
     }
 }
 
@@ -113,6 +134,10 @@ pub struct PipelineFusion;
 
 impl PipelineFusion {
     pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
         fn is_combinator(name: &str) -> bool {
             matches!(name, "map" | "filter" | "map_filter")
         }
@@ -120,6 +145,7 @@ impl PipelineFusion {
             matches!(name, "map" | "filter" | "collect")
         }
 
+        let mut any_changed = false;
         let mut changed = true;
         while changed {
             changed = false;
@@ -152,12 +178,14 @@ impl PipelineFusion {
                         block.instructions[i] = fused_instr;
                         block.instructions.remove(i + 1);
                         changed = true;
+                        any_changed = true;
                     } else {
                         i += 1;
                     }
                 }
             }
         }
+        any_changed
     }
 }
 
@@ -165,6 +193,11 @@ pub struct Licm;
 
 impl Licm {
     pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut any_changed = false;
         let mut back_edges = Vec::new();
         for edge_idx in body.blocks.edge_indices() {
             let (src, dst) = body
@@ -199,15 +232,14 @@ impl Licm {
             let mut loop_nodes = HashSet::new();
             loop_nodes.insert(header);
             let mut work = vec![tail];
+            loop_nodes.insert(tail);
             while let Some(node) = work.pop() {
-                if loop_nodes.insert(node) {
-                    for pred in body
-                        .blocks
-                        .neighbors_directed(node, petgraph::Direction::Incoming)
-                    {
-                        if pred != header && pred.index() >= header.index() {
-                            work.push(pred);
-                        }
+                for pred in body
+                    .blocks
+                    .neighbors_directed(node, petgraph::Direction::Incoming)
+                {
+                    if pred != header && pred.index() >= header.index() && loop_nodes.insert(pred) {
+                        work.push(pred);
                     }
                 }
             }
@@ -247,10 +279,498 @@ impl Licm {
                         kept.push(instr);
                     }
                 }
+                if !hoisted.is_empty() {
+                    any_changed = true;
+                }
                 body.blocks[node].instructions = kept;
                 body.blocks[preheader_id].instructions.extend(hoisted);
             }
         }
+        any_changed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ValueKey {
+    Binary(BinOp, OperandKey, OperandKey),
+    Unary(UnOp, OperandKey),
+    Ref(Local, bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum OperandKey {
+    Local(Local),
+    Int(i128),
+    Bool(bool),
+    Str(String),
+}
+
+fn operand_to_key(op: &Operand) -> Option<OperandKey> {
+    match op {
+        Operand::Copy(l) | Operand::Move(l) => Some(OperandKey::Local(*l)),
+        Operand::Constant(Constant::Int(i)) => Some(OperandKey::Int(*i)),
+        Operand::Constant(Constant::Bool(b)) => Some(OperandKey::Bool(*b)),
+        Operand::Constant(Constant::Str(s)) => Some(OperandKey::Str(s.clone())),
+        Operand::Constant(Constant::Float(_)) => None,
+    }
+}
+
+fn rvalue_to_key(rv: &Rvalue) -> Option<ValueKey> {
+    match rv {
+        Rvalue::Binary(op, l, r) => Some(ValueKey::Binary(
+            *op,
+            operand_to_key(l)?,
+            operand_to_key(r)?,
+        )),
+        Rvalue::Unary(op, inner) => Some(ValueKey::Unary(*op, operand_to_key(inner)?)),
+        Rvalue::Ref(l, is_mut) => Some(ValueKey::Ref(*l, *is_mut)),
+        Rvalue::Use(_) => None,
+    }
+}
+
+fn key_uses_local(key: &ValueKey, target: Local) -> bool {
+    match key {
+        ValueKey::Binary(_, l, r) => {
+            matches!(l, OperandKey::Local(x) if *x == target)
+                || matches!(r, OperandKey::Local(x) if *x == target)
+        }
+        ValueKey::Unary(_, inner) => matches!(inner, OperandKey::Local(x) if *x == target),
+        ValueKey::Ref(l, _) => *l == target,
+    }
+}
+
+/// Global Value Numbering (per-block pure expression deduplication).
+pub struct Gvn;
+
+impl Gvn {
+    pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut changed = false;
+        for block in body.blocks.node_weights_mut() {
+            let mut table: HashMap<ValueKey, Local> = HashMap::new();
+            for instr in &mut block.instructions {
+                match instr {
+                    Instruction::Assign(dst, rv) => {
+                        let dst_local = *dst;
+                        let key_opt = rvalue_to_key(rv);
+                        if let Some(key) = key_opt {
+                            if let Some(&prev) = table.get(&key) {
+                                if prev != dst_local {
+                                    *rv = Rvalue::Use(Operand::Copy(prev));
+                                    changed = true;
+                                }
+                                table.retain(|k, v| {
+                                    *v != dst_local && !key_uses_local(k, dst_local)
+                                });
+                            } else {
+                                table.retain(|k, v| {
+                                    *v != dst_local && !key_uses_local(k, dst_local)
+                                });
+                                table.insert(key, dst_local);
+                            }
+                        } else {
+                            table.retain(|k, v| *v != dst_local && !key_uses_local(k, dst_local));
+                        }
+                    }
+                    Instruction::Phi(dst, _) => {
+                        let dst_local = *dst;
+                        table.retain(|k, v| *v != dst_local && !key_uses_local(k, dst_local));
+                    }
+                    Instruction::Call(Some(dst_local), _, _) => {
+                        let dst_local = *dst_local;
+                        table.retain(|k, v| *v != dst_local && !key_uses_local(k, dst_local));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        changed
+    }
+}
+
+/// Scalar Replacement of Aggregates / Single-Assignment Copy Propagation.
+pub struct Sroa;
+
+impl Sroa {
+    pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut def_counts: HashMap<Local, usize> = HashMap::new();
+        let mut ref_taken: HashSet<Local> = HashSet::new();
+        let mut copy_map: HashMap<Local, Local> = HashMap::new();
+
+        for block in body.blocks.node_weights() {
+            for instr in &block.instructions {
+                match instr {
+                    Instruction::Assign(dst, rv) => {
+                        *def_counts.entry(*dst).or_insert(0) += 1;
+                        if let Rvalue::Ref(target, _) = rv {
+                            ref_taken.insert(*target);
+                        }
+                        if let Rvalue::Use(Operand::Copy(src) | Operand::Move(src)) = rv {
+                            if dst.0 > body.arg_count && dst != src {
+                                copy_map.insert(*dst, *src);
+                            }
+                        }
+                    }
+                    Instruction::Phi(dst, _) | Instruction::Call(Some(dst), _, _) => {
+                        *def_counts.entry(*dst).or_insert(0) += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        copy_map.retain(|dst, src| {
+            def_counts.get(dst).copied().unwrap_or(0) == 1
+                && def_counts.get(src).copied().unwrap_or(0) <= 1
+                && !ref_taken.contains(dst)
+                && !ref_taken.contains(src)
+        });
+
+        if copy_map.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        let rewrite_op = |op: &mut Operand, changed: &mut bool| match op {
+            Operand::Copy(l) | Operand::Move(l) => {
+                if let Some(&src) = copy_map.get(l) {
+                    *l = src;
+                    *changed = true;
+                }
+            }
+            Operand::Constant(_) => {}
+        };
+
+        for block in body.blocks.node_weights_mut() {
+            for instr in &mut block.instructions {
+                match instr {
+                    Instruction::Assign(_, rv) => match rv {
+                        Rvalue::Use(op) => rewrite_op(op, &mut changed),
+                        Rvalue::Binary(_, l, r) => {
+                            rewrite_op(l, &mut changed);
+                            rewrite_op(r, &mut changed);
+                        }
+                        Rvalue::Unary(_, inner) => rewrite_op(inner, &mut changed),
+                        Rvalue::Ref(_, _) => {}
+                    },
+                    Instruction::Call(_, _, args) => {
+                        for arg in args {
+                            rewrite_op(arg, &mut changed);
+                        }
+                    }
+                    Instruction::Assert(op, _) => rewrite_op(op, &mut changed),
+                    _ => {}
+                }
+            }
+            if let Some(term) = &mut block.terminator {
+                match term {
+                    Terminator::Return(Some(op)) | Terminator::SwitchInt(op, _, _) => {
+                        rewrite_op(op, &mut changed);
+                    }
+                    Terminator::Return(None) | Terminator::Goto(_) | Terminator::Abort => {}
+                }
+            }
+        }
+
+        changed
+    }
+}
+
+/// Escape Analysis: prunes empty zones and dead non-escaping storage markers.
+pub struct Escape;
+
+impl Escape {
+    pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut changed = false;
+        let mut active_locals = HashSet::new();
+        for block in body.blocks.node_weights() {
+            for instr in &block.instructions {
+                match instr {
+                    Instruction::Assign(dst, rv) => {
+                        active_locals.insert(*dst);
+                        collect_used_locals_rvalue(rv, &mut active_locals);
+                    }
+                    Instruction::Phi(dst, entries) => {
+                        active_locals.insert(*dst);
+                        for (_, l) in entries {
+                            active_locals.insert(*l);
+                        }
+                    }
+                    Instruction::Call(dst, _, args) => {
+                        if let Some(d) = dst {
+                            active_locals.insert(*d);
+                        }
+                        for op in args {
+                            collect_used_locals_operand(op, &mut active_locals);
+                        }
+                    }
+                    Instruction::Assert(op, _) => {
+                        collect_used_locals_operand(op, &mut active_locals);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(term) = &block.terminator {
+                collect_used_locals_term(term, &mut active_locals);
+            }
+        }
+
+        for block in body.blocks.node_weights_mut() {
+            let mut i = 0;
+            while i < block.instructions.len() {
+                if i + 1 < block.instructions.len() {
+                    if let (Instruction::ZoneEnter(z1), Instruction::ZoneExit(z2)) =
+                        (&block.instructions[i], &block.instructions[i + 1])
+                    {
+                        if z1 == z2 {
+                            block.instructions.remove(i + 1);
+                            block.instructions.remove(i);
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+                match &block.instructions[i] {
+                    Instruction::StorageLive(l) | Instruction::StorageDead(l)
+                        if !active_locals.contains(l) =>
+                    {
+                        block.instructions.remove(i);
+                        changed = true;
+                    }
+                    _ => i += 1,
+                }
+            }
+        }
+
+        changed
+    }
+}
+
+/// CFG Block Inlining and Small-Function Module Inlining.
+pub struct Inline;
+
+impl Inline {
+    pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut changed = false;
+        let candidates: Vec<BlockId> = body.blocks.node_indices().collect();
+        for src in candidates {
+            let Some(Terminator::Goto(dst)) = body.blocks[src].terminator else {
+                continue;
+            };
+            if dst == src || dst == body.entry {
+                continue;
+            }
+            let in_degree = body
+                .blocks
+                .neighbors_directed(dst, petgraph::Direction::Incoming)
+                .count();
+            if in_degree != 1 {
+                continue;
+            }
+            let dst_instrs = std::mem::take(&mut body.blocks[dst].instructions);
+            let dst_term = body.blocks[dst].terminator.take();
+            if dst_term.is_none() && dst_instrs.is_empty() {
+                continue;
+            }
+            body.blocks[src].instructions.extend(dst_instrs);
+            body.blocks[src].terminator = dst_term;
+            use petgraph::visit::EdgeRef;
+            let outgoing: Vec<_> = body
+                .blocks
+                .edges_directed(dst, petgraph::Direction::Outgoing)
+                .map(|e| (e.id(), e.target()))
+                .collect();
+            for (edge, succ) in outgoing {
+                let weight = body.blocks.remove_edge(edge).unwrap();
+                body.blocks.add_edge(src, succ, weight);
+            }
+            while let Some(edge) = body.blocks.find_edge(src, dst) {
+                body.blocks.remove_edge(edge);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn run_module(bodies: &mut [(String, MirBody)]) -> bool {
+        let small_bodies: HashMap<String, MirBody> = bodies
+            .iter()
+            .filter(|(name, b)| {
+                let entry_blk = &b.blocks[b.entry];
+                entry_blk.instructions.len() <= 6
+                    && matches!(entry_blk.terminator, Some(Terminator::Return(_)))
+                    && !entry_blk
+                        .instructions
+                        .iter()
+                        .any(|i| matches!(i, Instruction::Call(_, callee, _) if callee == name))
+            })
+            .map(|(n, b)| (n.clone(), b.clone()))
+            .collect();
+
+        if small_bodies.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        for (caller_name, body) in bodies.iter_mut() {
+            let mut next_local = body.locals.len();
+            let block_ids: Vec<BlockId> = body.blocks.node_indices().collect();
+            for block_id in block_ids {
+                let mut new_instrs = Vec::new();
+                let old_instrs = std::mem::take(&mut body.blocks[block_id].instructions);
+                for instr in old_instrs {
+                    if let Instruction::Call(dest, ref callee, ref args) = instr {
+                        if callee != caller_name {
+                            if let Some(callee_body) = small_bodies.get(callee) {
+                                if args.len() == callee_body.arg_count {
+                                    let base = next_local;
+                                    for ld in &callee_body.locals {
+                                        body.locals.push(ld.clone());
+                                    }
+                                    next_local += callee_body.locals.len();
+
+                                    for (idx, arg) in args.iter().enumerate() {
+                                        new_instrs.push(Instruction::Assign(
+                                            Local(base + 1 + idx),
+                                            Rvalue::Use(arg.clone()),
+                                        ));
+                                    }
+
+                                    let remap_local = |l: Local| Local(base + l.0);
+                                    let remap_op = |op: &Operand| match op {
+                                        Operand::Copy(l) => Operand::Copy(remap_local(*l)),
+                                        Operand::Move(l) => Operand::Move(remap_local(*l)),
+                                        Operand::Constant(c) => Operand::Constant(c.clone()),
+                                    };
+
+                                    let entry_blk = &callee_body.blocks[callee_body.entry];
+                                    for c_instr in &entry_blk.instructions {
+                                        match c_instr {
+                                            Instruction::Assign(d, rv) => {
+                                                let remapped_rv = match rv {
+                                                    Rvalue::Use(op) => Rvalue::Use(remap_op(op)),
+                                                    Rvalue::Binary(op, l, r) => Rvalue::Binary(
+                                                        *op,
+                                                        remap_op(l),
+                                                        remap_op(r),
+                                                    ),
+                                                    Rvalue::Unary(op, inner) => {
+                                                        Rvalue::Unary(*op, remap_op(inner))
+                                                    }
+                                                    Rvalue::Ref(l, m) => {
+                                                        Rvalue::Ref(remap_local(*l), *m)
+                                                    }
+                                                };
+                                                new_instrs.push(Instruction::Assign(
+                                                    remap_local(*d),
+                                                    remapped_rv,
+                                                ));
+                                            }
+                                            Instruction::Call(d, c, c_args) => {
+                                                new_instrs.push(Instruction::Call(
+                                                    d.map(remap_local),
+                                                    c.clone(),
+                                                    c_args.iter().map(remap_op).collect(),
+                                                ));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if let (
+                                        Some(dest_local),
+                                        Some(Terminator::Return(Some(ret_op))),
+                                    ) = (dest, &entry_blk.terminator)
+                                    {
+                                        new_instrs.push(Instruction::Assign(
+                                            dest_local,
+                                            Rvalue::Use(remap_op(ret_op)),
+                                        ));
+                                    }
+                                    changed = true;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    new_instrs.push(instr);
+                }
+                body.blocks[block_id].instructions = new_instrs;
+            }
+        }
+        changed
+    }
+}
+
+/// Tail Call Optimization on MIR.
+pub struct Tco;
+
+impl Tco {
+    pub fn run(body: &mut MirBody) {
+        let _ = Self::run_changed(body);
+    }
+
+    pub fn run_changed(body: &mut MirBody) -> bool {
+        let mut changed = false;
+        let block_ids: Vec<BlockId> = body.blocks.node_indices().collect();
+        for bid in block_ids {
+            if let Some(Terminator::Goto(target)) = body.blocks[bid].terminator {
+                if target != bid
+                    && body.blocks[target].instructions.is_empty()
+                    && matches!(body.blocks[target].terminator, Some(Terminator::Return(_)))
+                {
+                    body.blocks[bid].terminator = body.blocks[target].terminator.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn run_for_name(body: &mut MirBody, fn_name: &str) -> bool {
+        let mut changed = false;
+        let entry = body.entry;
+        let block_ids: Vec<BlockId> = body.blocks.node_indices().collect();
+        for bid in block_ids {
+            let Some(Terminator::Return(Some(Operand::Copy(ret_l) | Operand::Move(ret_l)))) =
+                body.blocks[bid].terminator
+            else {
+                continue;
+            };
+            let Some(Instruction::Call(Some(call_dest), callee, args)) =
+                body.blocks[bid].instructions.last().cloned()
+            else {
+                continue;
+            };
+            let is_self = callee == fn_name || callee.ends_with(&format!("::{}", fn_name));
+            if !is_self || call_dest != ret_l || args.len() != body.arg_count {
+                continue;
+            }
+            body.blocks[bid].instructions.pop();
+            for (idx, arg) in args.into_iter().enumerate() {
+                body.blocks[bid]
+                    .instructions
+                    .push(Instruction::Assign(Local(1 + idx), Rvalue::Use(arg)));
+            }
+            body.blocks[bid].terminator = Some(Terminator::Goto(entry));
+            body.blocks.add_edge(bid, entry, ControlFlow::Unconditional);
+            changed = true;
+        }
+        changed
     }
 }
 

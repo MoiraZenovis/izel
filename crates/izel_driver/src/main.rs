@@ -56,13 +56,22 @@ fn main() -> Result<()> {
     let emit_kind = session.options.emit.as_deref();
     if let Some(kind) = emit_kind {
         match kind {
-            "tokens" | "cst" | "ast" | "hir" | "mir" | "llvm-ir" | "llvm" | "ir" => {}
+            "tokens" | "cst" | "ast" | "hir" | "mir" | "llvm-ir" | "llvm" | "ir" | "obj"
+            | "asm" | "bin" => {}
             other => {
                 anyhow::bail!(
-                    "Unsupported --emit target '{}'. Expected one of: tokens, cst, ast, hir, mir, llvm-ir",
+                    "Unsupported --emit target '{}'. Expected one of: tokens, cst, ast, hir, mir, llvm-ir, obj, asm, bin",
                     other
                 );
             }
+        }
+    }
+    if let Some(fmt) = session.options.error_format.as_deref() {
+        if !matches!(fmt, "human" | "json") {
+            anyhow::bail!(
+                "Unsupported --error-format '{}'. Expected 'human' or 'json'",
+                fmt
+            );
         }
     }
 
@@ -143,10 +152,16 @@ fn main() -> Result<()> {
     typeck.check_project(&ast, ast_modules);
 
     if !typeck.diagnostics.is_empty() {
+        let json_mode = session.options.error_format.as_deref() == Some("json");
         let mut source_map = izel_span::SourceMap::default();
         source_map.add(input_path.to_string_lossy().to_string(), source.clone());
         for diag in &typeck.diagnostics {
-            izel_diagnostics::emit(&source_map, diag);
+            if json_mode {
+                let escaped = diag.message.replace('\\', "\\\\").replace('"', "\\\"");
+                eprintln!("{{\"severity\":\"error\",\"message\":\"{}\"}}", escaped);
+            } else {
+                izel_diagnostics::emit(&source_map, diag);
+            }
         }
         std::process::exit(1);
     }
@@ -180,17 +195,26 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if session.options.no_std {
+        println!("Mode: #![no_std]");
+    }
+    if session.options.check_effects {
+        println!("Mode: strict effect verification enabled");
+    }
     println!("Borrow checking & lowering to MIR...");
     let mut mir_lowerer = izel_mir::lower::MirLowerer::new();
-    mir_lowerer.check_contracts = session.options.check_contracts;
+    mir_lowerer.check_contracts = session.options.check_contracts || session.options.keep_witnesses;
     let mut borrow_checker = izel_borrow::BorrowChecker::new();
     let mut mir_bodies = std::collections::HashMap::new();
+
+    let run_mir_opt = session.options.opt != "0";
 
     fn collect_mir(
         items: &[izel_hir::HirItem],
         mir_lowerer: &mut izel_mir::lower::MirLowerer,
         borrow_checker: &mut izel_borrow::BorrowChecker,
         mir_bodies: &mut std::collections::HashMap<izel_resolve::DefId, izel_mir::MirBody>,
+        run_mir_opt: bool,
     ) {
         for item in items {
             match item {
@@ -201,16 +225,19 @@ fn main() -> Result<()> {
                             eprintln!("Borrow Check Error in '{}': {}", f.name, err);
                         }
                     }
-                    if f.body.is_some() {
-                        izel_mir::optim::ConstFold::run(&mut mir);
-                        izel_mir::optim::PipelineFusion::run(&mut mir);
-                        izel_mir::optim::Licm::run(&mut mir);
-                        izel_mir::optim::Dce::run(&mut mir);
+                    if f.body.is_some() && run_mir_opt {
+                        izel_opt::optimize_mir(&mut mir);
                     }
                     mir_bodies.insert(f.def_id, mir.clone());
                 }
                 izel_hir::HirItem::Ward(w) => {
-                    collect_mir(&w.items, mir_lowerer, borrow_checker, mir_bodies);
+                    collect_mir(
+                        &w.items,
+                        mir_lowerer,
+                        borrow_checker,
+                        mir_bodies,
+                        run_mir_opt,
+                    );
                 }
                 _ => {}
             }
@@ -222,6 +249,7 @@ fn main() -> Result<()> {
         &mut mir_lowerer,
         &mut borrow_checker,
         &mut mir_bodies,
+        run_mir_opt,
     );
 
     if emit_kind == Some("mir") {
@@ -245,6 +273,90 @@ fn main() -> Result<()> {
             .set_triple(&inkwell::targets::TargetTriple::create(triple));
     }
     codegen.gen_module(&hir_module, &mir_bodies)?;
+
+    let llvm_opt = match session.options.opt.as_str() {
+        "1" => inkwell::OptimizationLevel::Less,
+        "2" => inkwell::OptimizationLevel::Default,
+        "3" | "s" | "z" => inkwell::OptimizationLevel::Aggressive,
+        _ => inkwell::OptimizationLevel::None,
+    };
+    let strip_symbols = session.options.strip && !session.options.debug;
+
+    match emit_kind {
+        Some("obj") => {
+            let out_path = session
+                .options
+                .output
+                .clone()
+                .unwrap_or_else(|| input_path.with_extension("o"));
+            codegen.emit_to_file(
+                &out_path,
+                inkwell::targets::FileType::Object,
+                session.options.target.as_deref(),
+                session.options.target_cpu.as_deref(),
+                llvm_opt,
+                session.options.lto,
+            )?;
+            println!("Wrote object file to {}", out_path.display());
+            return Ok(());
+        }
+        Some("asm") => {
+            let out_path = session
+                .options
+                .output
+                .clone()
+                .unwrap_or_else(|| input_path.with_extension("s"));
+            codegen.emit_to_file(
+                &out_path,
+                inkwell::targets::FileType::Assembly,
+                session.options.target.as_deref(),
+                session.options.target_cpu.as_deref(),
+                llvm_opt,
+                session.options.lto,
+            )?;
+            println!("Wrote assembly to {}", out_path.display());
+            return Ok(());
+        }
+        Some("bin") => {
+            codegen.ensure_c_main_wrapper()?;
+            let out_path = session
+                .options
+                .output
+                .clone()
+                .unwrap_or_else(|| input_path.with_extension(""));
+            let obj_path = out_path.with_extension("o");
+            codegen.emit_to_file(
+                &obj_path,
+                inkwell::targets::FileType::Object,
+                session.options.target.as_deref(),
+                session.options.target_cpu.as_deref(),
+                llvm_opt,
+                session.options.lto,
+            )?;
+            izel_codegen::Codegen::link_executable(&obj_path, &out_path, strip_symbols)?;
+            let _ = std::fs::remove_file(&obj_path);
+            println!("Wrote executable to {}", out_path.display());
+            return Ok(());
+        }
+        None if !session.options.run && session.options.output.is_some() => {
+            codegen.ensure_c_main_wrapper()?;
+            let out_path = session.options.output.as_ref().unwrap();
+            let obj_path = out_path.with_extension("o");
+            codegen.emit_to_file(
+                &obj_path,
+                inkwell::targets::FileType::Object,
+                session.options.target.as_deref(),
+                session.options.target_cpu.as_deref(),
+                llvm_opt,
+                session.options.lto,
+            )?;
+            izel_codegen::Codegen::link_executable(&obj_path, out_path, strip_symbols)?;
+            let _ = std::fs::remove_file(&obj_path);
+            println!("Wrote executable to {}", out_path.display());
+            return Ok(());
+        }
+        _ => {}
+    }
 
     let ir = codegen.emit_llvm_ir();
     emit_output(&session, &ir, Some("LLVM IR"))?;

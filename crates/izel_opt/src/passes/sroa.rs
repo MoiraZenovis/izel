@@ -1,13 +1,15 @@
-use crate::Pass;
+use crate::pass::Pass;
+use izel_mir::optim::Sroa;
+use izel_mir::MirBody;
 
 pub struct SroaPass;
 
-impl<IR> Pass<IR> for SroaPass {
+impl Pass<MirBody> for SroaPass {
     fn name(&self) -> &str {
         "sroa"
     }
 
-    fn run(&self, _ir: &mut IR) -> bool {
-        false
+    fn run(&self, ir: &mut MirBody) -> bool {
+        Sroa::run_changed(ir)
     }
 }

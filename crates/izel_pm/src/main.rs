@@ -738,6 +738,163 @@ fn open_docs_if_requested(open: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn collect_iz_sources(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut sorted: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        sorted.sort();
+        for path in sorted {
+            if path.is_dir() {
+                files.extend(collect_iz_sources(&path));
+            } else if path.extension().and_then(|e| e.to_str()) == Some("iz") {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+fn parse_ast_from_file(path: &Path) -> Result<izel_parser::ast::Module, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+    let mut lexer = izel_lexer::Lexer::new(&source, izel_span::SourceId(0));
+    let mut tokens = Vec::new();
+    loop {
+        let tok = lexer.next_token();
+        let is_eof = tok.kind == izel_lexer::TokenKind::Eof;
+        tokens.push(tok);
+        if is_eof {
+            break;
+        }
+    }
+    let mut parser = izel_parser::Parser::new(tokens, source.clone());
+    let cst = parser.parse_source_file();
+    let lowerer = izel_ast_lower::Lowerer::new(&source);
+    Ok(lowerer.lower_module(&cst))
+}
+
+fn run_izel_with_args(args: &[String]) -> Result<(), String> {
+    let entry = resolve_izel_entry_source()?;
+    let target_dir = Path::new("target");
+    fs::create_dir_all(target_dir)
+        .map_err(|e| format!("failed to create target directory: {}", e))?;
+    let bin_path = target_dir.join("izel-run-bin");
+    let bin_str = bin_path.to_string_lossy().to_string();
+    run_izelc(&[
+        entry.to_string_lossy().to_string(),
+        "--emit".to_string(),
+        "bin".to_string(),
+        "-o".to_string(),
+        bin_str.clone(),
+    ])?;
+    if is_dry_run() {
+        println!("DRY-RUN: {} {}", bin_str, args.join(" "));
+        return Ok(());
+    }
+    run_external(&bin_str, args)
+}
+
+fn check_izel_project() -> Result<(), String> {
+    let entry = resolve_izel_entry_source()?;
+    run_izelc(&[
+        entry.to_string_lossy().to_string(),
+        "--emit".to_string(),
+        "mir".to_string(),
+    ])
+}
+
+fn test_izel_project(filter: Option<&str>) -> Result<(), String> {
+    let mut files = collect_iz_sources(Path::new("tests"));
+    if files.is_empty() {
+        files = collect_iz_sources(Path::new("src"));
+    }
+    for file in files {
+        let s = file.to_string_lossy().to_string();
+        if filter.is_none_or(|f| s.contains(f)) {
+            run_izelc(&[s, "--emit".to_string(), "mir".to_string()])?;
+        }
+    }
+    Ok(())
+}
+
+fn bench_izel_project(filter: Option<&str>) -> Result<(), String> {
+    let mut files = collect_iz_sources(Path::new("benches"));
+    if files.is_empty() {
+        files = collect_iz_sources(Path::new("src"));
+    }
+    for file in files {
+        let s = file.to_string_lossy().to_string();
+        if filter.is_none_or(|f| s.contains(f)) {
+            run_izelc(&[
+                s,
+                "-O".to_string(),
+                "3".to_string(),
+                "--emit".to_string(),
+                "mir".to_string(),
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+fn fmt_izel_project(check: bool) -> Result<(), String> {
+    let mut files = collect_iz_sources(Path::new("src"));
+    files.extend(collect_iz_sources(Path::new("tests")));
+    for file in files {
+        let content = fs::read_to_string(&file)
+            .map_err(|e| format!("failed to read {}: {}", file.display(), e))?;
+        let formatted = izel_fmt::format_source(&content);
+        if content != formatted {
+            if check {
+                return Err(format!("formatting check failed for {}", file.display()));
+            }
+            fs::write(&file, formatted)
+                .map_err(|e| format!("failed to write {}: {}", file.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+fn lint_izel_project() -> Result<(), String> {
+    let manager = izel_lint::default_lint_manager();
+    for file in collect_iz_sources(Path::new("src")) {
+        let module = parse_ast_from_file(&file)?;
+        for diag in manager.run(&module) {
+            println!("{}: {}", file.display(), diag.message);
+        }
+    }
+    Ok(())
+}
+
+fn doc_izel_project() -> Result<(), String> {
+    let mut gen = izel_doc::DocGenerator::new();
+    let mut combined = String::new();
+    for file in collect_iz_sources(Path::new("src")) {
+        let module = parse_ast_from_file(&file)?;
+        combined.push_str(&gen.generate(&module));
+        combined.push('\n');
+    }
+    let doc_dir = Path::new("target/doc");
+    fs::create_dir_all(doc_dir)
+        .map_err(|e| format!("failed to create {}: {}", doc_dir.display(), e))?;
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Izel Documentation</title></head><body><pre>{}</pre></body></html>\n",
+        combined
+    );
+    fs::write(doc_dir.join("index.html"), html)
+        .map_err(|e| format!("failed to write index.html: {}", e))?;
+    Ok(())
+}
+
+fn clean_izel_project() -> Result<(), String> {
+    let target = Path::new("target");
+    if target.exists() {
+        fs::remove_dir_all(target)
+            .map_err(|e| format!("failed to remove target directory: {}", e))?;
+    }
+    Ok(())
+}
+
 fn execute_command(command: Command) -> Result<(), String> {
     match command {
         Command::Help => {
@@ -786,13 +943,11 @@ fn execute_command(command: Command) -> Result<(), String> {
                     run_cargo(&cargo_args)?;
                 }
                 ProjectLayout::Izel => {
-                    if !args.is_empty() {
-                        return Err(
-                            "izel run does not yet support forwarded runtime args for standalone Izel manifests"
-                                .to_string(),
-                        );
+                    if args.is_empty() {
+                        build_izel_project(false, None, true)?;
+                    } else {
+                        run_izel_with_args(&args)?;
                     }
-                    build_izel_project(false, None, true)?;
                 }
                 ProjectLayout::Unknown => {
                     return Err(
@@ -804,64 +959,84 @@ fn execute_command(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Test { filter, threads } => {
-            let mut args = vec!["test".to_string()];
-            if let Some(f) = filter {
-                args.push(f);
+            if detect_project_layout() == ProjectLayout::Izel {
+                test_izel_project(filter.as_deref())?;
+            } else {
+                let mut args = vec!["test".to_string()];
+                args.extend(filter);
+                if let Some(n) = threads {
+                    args.push("--".to_string());
+                    args.push(format!("--test-threads={}", n));
+                }
+                run_cargo(&args)?;
             }
-            if let Some(n) = threads {
-                args.push("--".to_string());
-                args.push(format!("--test-threads={}", n));
-            }
-            run_cargo(&args)?;
             println!("Tests finished.");
             Ok(())
         }
         Command::Bench { filter } => {
-            let mut args = vec!["bench".to_string()];
-            if let Some(f) = filter {
-                args.push(f);
+            if detect_project_layout() == ProjectLayout::Izel {
+                bench_izel_project(filter.as_deref())?;
+            } else {
+                let mut args = vec!["bench".to_string()];
+                args.extend(filter);
+                run_cargo(&args)?;
             }
-            run_cargo(&args)?;
             println!("Bench run finished.");
             Ok(())
         }
         Command::Check => {
-            run_cargo(&["check".to_string()])?;
+            if detect_project_layout() == ProjectLayout::Izel {
+                check_izel_project()?;
+            } else {
+                run_cargo(&["check".to_string()])?;
+            }
             println!("Check finished.");
             Ok(())
         }
         Command::Fmt { check } => {
-            let mut args = vec!["fmt".to_string()];
-            if check {
-                args.push("--".to_string());
-                args.push("--check".to_string());
+            if detect_project_layout() == ProjectLayout::Izel {
+                fmt_izel_project(check)?;
+            } else {
+                let mut args = vec!["fmt".to_string()];
+                if check {
+                    args.push("--".to_string());
+                    args.push("--check".to_string());
+                }
+                run_cargo(&args)?;
             }
-            run_cargo(&args)?;
             println!("Format task finished.");
             Ok(())
         }
         Command::Lint => {
-            let workspace_args = vec![
-                "clippy".to_string(),
-                "--workspace".to_string(),
-                "--all-targets".to_string(),
-                "--".to_string(),
-                "-D".to_string(),
-                "warnings".to_string(),
-            ];
-            if run_cargo(&workspace_args).is_err() {
-                run_cargo(&[
+            if detect_project_layout() == ProjectLayout::Izel {
+                lint_izel_project()?;
+            } else {
+                let workspace_args = vec![
                     "clippy".to_string(),
+                    "--workspace".to_string(),
+                    "--all-targets".to_string(),
                     "--".to_string(),
                     "-D".to_string(),
                     "warnings".to_string(),
-                ])?;
+                ];
+                if run_cargo(&workspace_args).is_err() {
+                    run_cargo(&[
+                        "clippy".to_string(),
+                        "--".to_string(),
+                        "-D".to_string(),
+                        "warnings".to_string(),
+                    ])?;
+                }
             }
             println!("Lint finished.");
             Ok(())
         }
         Command::Doc { open } => {
-            run_cargo(&["doc".to_string(), "--no-deps".to_string()])?;
+            if detect_project_layout() == ProjectLayout::Izel {
+                doc_izel_project()?;
+            } else {
+                run_cargo(&["doc".to_string(), "--no-deps".to_string()])?;
+            }
             open_docs_if_requested(open)?;
             println!("Documentation generated.");
             Ok(())
@@ -883,7 +1058,11 @@ fn execute_command(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Clean => {
-            run_cargo(&["clean".to_string()])?;
+            if detect_project_layout() == ProjectLayout::Izel {
+                clean_izel_project()?;
+            } else {
+                run_cargo(&["clean".to_string()])?;
+            }
             println!("Clean finished.");
             Ok(())
         }
