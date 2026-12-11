@@ -18,19 +18,23 @@ use izel_mir::{
 use izel_parser::ast;
 use izel_resolve::DefId;
 use izel_typeck::type_system::{PrimType, Type};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::io::Write;
-use std::sync::atomic::{AtomicI32, Ordering};
 
-static IO_LAST_STATUS: AtomicI32 = AtomicI32::new(0);
+thread_local! {
+    static IO_LAST_STATUS: Cell<i32> = const { Cell::new(0) };
+    #[cfg(test)]
+    static FORCE_ALLOC_NULL: Cell<bool> = const { Cell::new(false) };
+}
 
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut c_void;
 }
 
 fn set_io_last_status(status: i32) {
-    IO_LAST_STATUS.store(status, Ordering::Relaxed);
+    IO_LAST_STATUS.with(|cell| cell.set(status));
 }
 
 fn io_status_from_error(err: &std::io::Error) -> i32 {
@@ -98,6 +102,11 @@ fn c_ptr_to_string(ptr: *const c_char) -> Option<String> {
 }
 
 unsafe fn alloc_c_buffer(len: usize) -> *mut u8 {
+    #[cfg(test)]
+    if FORCE_ALLOC_NULL.with(|cell| cell.get()) {
+        set_io_last_status(-12);
+        return std::ptr::null_mut();
+    }
     let out = unsafe { malloc(len) as *mut u8 };
     if out.is_null() {
         set_io_last_status(-12);
@@ -123,12 +132,12 @@ fn alloc_runtime_string(value: &str) -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn izel_io_last_status() -> i32 {
-    IO_LAST_STATUS.load(Ordering::Relaxed)
+    IO_LAST_STATUS.with(|cell| cell.get())
 }
 
 #[no_mangle]
 pub extern "C" fn izel_io_last_error_kind() -> i32 {
-    io_error_kind_from_status(IO_LAST_STATUS.load(Ordering::Relaxed))
+    io_error_kind_from_status(IO_LAST_STATUS.with(|cell| cell.get()))
 }
 
 fn read_stdin_from<R: std::io::Read>(reader: &mut R) -> *mut c_char {
@@ -3190,6 +3199,27 @@ mod tests {
         let oom = unsafe { alloc_c_buffer(usize::MAX) };
         assert!(oom.is_null());
         assert_eq!(izel_io_last_status(), -12);
+
+        FORCE_ALLOC_NULL.with(|cell| cell.set(true));
+        assert!(alloc_runtime_string("oom").is_null());
+        FORCE_ALLOC_NULL.with(|cell| cell.set(false));
+
+        std::io::BufRead::consume(&mut FailingBufRead, 0);
+
+        #[cfg(target_os = "linux")]
+        {
+            let dev_full = CString::new("/dev/full").unwrap();
+            let dev_full_content = CString::new("x").unwrap();
+            assert_eq!(
+                izel_io_append_file(dev_full.as_ptr(), dev_full_content.as_ptr()),
+                -1
+            );
+            assert_ne!(izel_io_last_status(), 0);
+        }
+
+        let not_dir = CString::new("/dev/null/invalid").unwrap();
+        assert_eq!(izel_io_file_exists(not_dir.as_ptr()), 0);
+        assert_ne!(izel_io_last_status(), 0);
 
         let mut ok_str = std::io::Cursor::new(b"hello\n");
         let s_ptr = read_stdin_from(&mut ok_str);
