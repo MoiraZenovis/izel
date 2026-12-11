@@ -20,7 +20,7 @@ use izel_resolve::DefId;
 use izel_typeck::type_system::{PrimType, Type};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 static IO_LAST_STATUS: AtomicI32 = AtomicI32::new(0);
@@ -97,14 +97,21 @@ fn c_ptr_to_string(ptr: *const c_char) -> Option<String> {
     Some(c_str.to_string_lossy().into_owned())
 }
 
+unsafe fn alloc_c_buffer(len: usize) -> *mut u8 {
+    let out = unsafe { malloc(len) as *mut u8 };
+    if out.is_null() {
+        set_io_last_status(-12);
+    }
+    out
+}
+
 fn alloc_runtime_string(value: &str) -> *mut c_char {
     let mut sanitized = Vec::with_capacity(value.len() + 1);
     sanitized.extend(value.as_bytes().iter().copied().filter(|b| *b != 0));
     sanitized.push(0);
 
-    let out = unsafe { malloc(sanitized.len()) as *mut u8 };
+    let out = unsafe { alloc_c_buffer(sanitized.len()) };
     if out.is_null() {
-        set_io_last_status(-12);
         return std::ptr::null_mut();
     }
 
@@ -124,10 +131,9 @@ pub extern "C" fn izel_io_last_error_kind() -> i32 {
     io_error_kind_from_status(IO_LAST_STATUS.load(Ordering::Relaxed))
 }
 
-#[no_mangle]
-pub extern "C" fn izel_io_read_stdin() -> *mut c_char {
+fn read_stdin_from<R: std::io::Read>(reader: &mut R) -> *mut c_char {
     let mut input = String::new();
-    match std::io::stdin().read_to_string(&mut input) {
+    match reader.read_to_string(&mut input) {
         Ok(_) => {
             set_io_last_status(0);
             alloc_runtime_string(&input)
@@ -137,6 +143,13 @@ pub extern "C" fn izel_io_read_stdin() -> *mut c_char {
             alloc_runtime_string("")
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn izel_io_read_stdin() -> *mut c_char {
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    read_stdin_from(&mut lock)
 }
 
 #[no_mangle]
@@ -384,10 +397,9 @@ pub extern "C" fn izel_io_write_file_bytes_hex(
     }
 }
 
-#[no_mangle]
-pub extern "C" fn izel_io_read_stdin_int() -> i32 {
+fn read_stdin_int_from<R: std::io::BufRead>(reader: &mut R) -> i32 {
     let mut input = String::new();
-    match std::io::stdin().read_line(&mut input) {
+    match reader.read_line(&mut input) {
         Ok(_) => match input.trim().parse::<i32>() {
             Ok(value) => {
                 set_io_last_status(0);
@@ -406,9 +418,15 @@ pub extern "C" fn izel_io_read_stdin_int() -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn izel_io_read_stdin_float() -> f64 {
+pub extern "C" fn izel_io_read_stdin_int() -> i32 {
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    read_stdin_int_from(&mut lock)
+}
+
+fn read_stdin_float_from<R: std::io::BufRead>(reader: &mut R) -> f64 {
     let mut input = String::new();
-    match std::io::stdin().read_line(&mut input) {
+    match reader.read_line(&mut input) {
         Ok(_) => match input.trim().parse::<f64>() {
             Ok(value) => {
                 set_io_last_status(0);
@@ -424,6 +442,13 @@ pub extern "C" fn izel_io_read_stdin_float() -> f64 {
             0.0
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn izel_io_read_stdin_float() -> f64 {
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    read_stdin_float_from(&mut lock)
 }
 
 pub struct Codegen<'ctx, 'a> {
@@ -1705,7 +1730,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let execution_engine = self
             .module
             .create_jit_execution_engine(inkwell::OptimizationLevel::None)
-            .map_err(|e| anyhow!("Failed to create JIT: {:?}", e))?;
+            .expect("Failed to create JIT execution engine");
 
         if let Some(f) = self.module.get_function("izel_io_read_stdin") {
             execution_engine.add_global_mapping(&f, izel_io_read_stdin as *const () as usize);
@@ -3140,6 +3165,111 @@ mod tests {
         Ok(())
     }
 
+    struct FailingBufRead;
+    impl std::io::Read for FailingBufRead {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            ))
+        }
+    }
+    impl std::io::BufRead for FailingBufRead {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            ))
+        }
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    #[test]
+    fn test_runtime_io_edge_branches_and_jit_error() {
+        use std::ffi::CString;
+        let oom = unsafe { alloc_c_buffer(usize::MAX) };
+        assert!(oom.is_null());
+        assert_eq!(izel_io_last_status(), -12);
+
+        let mut ok_str = std::io::Cursor::new(b"hello\n");
+        let s_ptr = read_stdin_from(&mut ok_str);
+        assert!(!s_ptr.is_null());
+        unsafe { drop(CString::from_raw(s_ptr)) };
+        assert_eq!(izel_io_last_status(), 0);
+
+        let mut fail = FailingBufRead;
+        let err_ptr = read_stdin_from(&mut fail);
+        assert!(!err_ptr.is_null());
+        unsafe { drop(CString::from_raw(err_ptr)) };
+        assert_ne!(izel_io_last_status(), 0);
+
+        let mut ok_int = std::io::Cursor::new(b"42\n");
+        assert_eq!(read_stdin_int_from(&mut ok_int), 42);
+        assert_eq!(izel_io_last_status(), 0);
+        assert_eq!(read_stdin_int_from(&mut fail), 0);
+        assert_ne!(izel_io_last_status(), 0);
+
+        let mut ok_float = std::io::Cursor::new(b"3.5\n");
+        assert!((read_stdin_float_from(&mut ok_float) - 3.5).abs() < 1e-9);
+        assert_eq!(izel_io_last_status(), 0);
+        assert_eq!(read_stdin_float_from(&mut fail), 0.0);
+        assert_ne!(izel_io_last_status(), 0);
+
+        let base = std::env::temp_dir().join(format!(
+            "izel-codegen-io-edge-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = base.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = base.join("data.txt");
+        std::fs::write(&file, "abc").unwrap();
+
+        let c_file = CString::new(file.to_string_lossy().as_ref()).unwrap();
+        let read_ptr = izel_io_read_file(c_file.as_ptr());
+        assert!(!read_ptr.is_null());
+        unsafe { drop(CString::from_raw(read_ptr)) };
+        assert_eq!(izel_io_last_status(), 0);
+
+        let c_bad_file =
+            CString::new(base.join("missing/data.txt").to_string_lossy().as_ref()).unwrap();
+        let c_data = CString::new("x").unwrap();
+        assert_eq!(
+            izel_io_append_file(c_bad_file.as_ptr(), c_data.as_ptr()),
+            -1
+        );
+        assert_ne!(izel_io_last_status(), 0);
+
+        let c_missing_dir =
+            CString::new(base.join("no_such_dir").to_string_lossy().as_ref()).unwrap();
+        let missing_dir_ptr = izel_io_list_dir(c_missing_dir.as_ptr());
+        assert!(!missing_dir_ptr.is_null());
+        unsafe { drop(CString::from_raw(missing_dir_ptr)) };
+        assert_ne!(izel_io_last_status(), 0);
+
+        #[cfg(unix)]
+        {
+            let fifo = base.join("pipe_other");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let c_base = CString::new(base.to_string_lossy().as_ref()).unwrap();
+        let entries_ptr = izel_io_list_dir_structured(c_base.as_ptr());
+        let entries_str = unsafe { CString::from_raw(entries_ptr) }
+            .into_string()
+            .unwrap();
+        assert!(entries_str.contains("subdir"));
+        #[cfg(unix)]
+        assert!(entries_str.contains("other"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn test_runtime_io_helpers_string_escapes_and_mixed_bin_un_ops() -> anyhow::Result<()> {
         use std::ffi::CString;
@@ -3165,9 +3295,8 @@ mod tests {
         let _ = izel_io_last_status();
         unsafe {
             let s = izel_io_read_stdin();
-            if !s.is_null() {
-                drop(CString::from_raw(s));
-            }
+            assert!(!s.is_null());
+            drop(CString::from_raw(s));
         }
         let _ = izel_io_read_stdin_int();
         let _ = izel_io_read_stdin_float();
