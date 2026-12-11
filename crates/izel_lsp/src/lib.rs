@@ -540,6 +540,7 @@ impl Backend {
                 format!("{witness}<{}>", Self::format_type(inner))
             }
             Type::Predicate(_) => "predicate".to_string(),
+            Type::Slice(inner) => format!("[{}]", Self::format_type(inner)),
             Type::Error => "<type-error>".to_string(),
         }
     }
@@ -2528,6 +2529,7 @@ mod tests {
             Type::Predicate(izel_parser::ast::Expr::Literal(
                 izel_parser::ast::Literal::Bool(true),
             )),
+            Type::Slice(Box::new(Type::Prim(PrimType::I32))),
             Type::Error,
         ] {
             let _ = Backend::format_type(&ty);

@@ -1533,5 +1533,14 @@ mod tests {
             Type::Prim(PrimType::Void)
         );
         assert_eq!(lowerer.infer_expr_type(&HirExpr::Break), Type::Error);
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Ident(
+                "x".into(),
+                DefId(1),
+                Type::Prim(PrimType::I32),
+                izel_span::Span::dummy(),
+            )),
+            Type::Prim(PrimType::I32)
+        );
     }
 }

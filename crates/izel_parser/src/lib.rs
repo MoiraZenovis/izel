@@ -577,13 +577,28 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_type()));
                 SyntaxNode::new(NodeKind::OptionalType, children)
             }
-            TokenKind::Star => {
+            TokenKind::Star | TokenKind::Ampersand | TokenKind::AmpersandTilde => {
                 children.push(SyntaxElement::Token(self.bump()));
                 if self.current_kind() == TokenKind::Tilde {
                     children.push(SyntaxElement::Token(self.bump()));
                 }
                 children.push(SyntaxElement::Node(self.parse_type()));
                 SyntaxNode::new(NodeKind::PointerType, children)
+            }
+            TokenKind::OpenBracket => {
+                children.push(SyntaxElement::Token(self.bump())); // [
+                children.extend(self.eat_trivia());
+                children.push(SyntaxElement::Node(self.parse_type()));
+                children.extend(self.eat_trivia());
+                if self.current_kind() == TokenKind::Semicolon {
+                    children.push(SyntaxElement::Token(self.bump()));
+                    children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+                    children.extend(self.eat_trivia());
+                }
+                if self.current_kind() == TokenKind::CloseBracket {
+                    children.push(SyntaxElement::Token(self.bump()));
+                }
+                SyntaxNode::new(NodeKind::SliceType, children)
             }
             TokenKind::Raw => self.parse_raw_expr(),
             _ => {
@@ -1786,5 +1801,21 @@ draw std/io::*;
 
         let mut p_param = Parser::new(vec![], "".to_string());
         let _ = p_param.parse_param();
+
+        for ty_src in ["[i32]", "[i32; 4]", "[i32", "&[i32]", "&~[i32]"] {
+            let mut lexer = izel_lexer::Lexer::new(ty_src, izel_span::SourceId(0));
+            let mut toks = Vec::new();
+            loop {
+                let tok = lexer.next_token();
+                let is_eof = tok.kind == TokenKind::Eof;
+                toks.push(tok);
+                if is_eof {
+                    break;
+                }
+            }
+            let mut p = Parser::new(toks, ty_src.to_string());
+            let node = p.parse_type();
+            assert!(!node.children.is_empty());
+        }
     }
 }

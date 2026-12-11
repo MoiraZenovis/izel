@@ -736,12 +736,27 @@ impl<'a> Lowerer<'a> {
                 let mut ty = ast::Type::Error;
                 for child in &node.children {
                     match child {
-                        SyntaxElement::Token(t) if t.kind == TokenKind::Tilde => is_mut = true,
+                        SyntaxElement::Token(t)
+                            if t.kind == TokenKind::Tilde
+                                || t.kind == TokenKind::AmpersandTilde =>
+                        {
+                            is_mut = true
+                        }
                         SyntaxElement::Node(n) => ty = self.lower_type(n),
                         _ => {}
                     }
                 }
                 ast::Type::Pointer(Box::new(ty), is_mut)
+            }
+            NodeKind::SliceType => {
+                let mut inner = ast::Type::Error;
+                for child in &node.children {
+                    if let SyntaxElement::Node(n) = child {
+                        inner = self.lower_type(n);
+                        break;
+                    }
+                }
+                ast::Type::Slice(Box::new(inner))
             }
             NodeKind::CallExpr | NodeKind::Ident | NodeKind::PathExpr | NodeKind::Type => {
                 // Check if it's Witness<P> desugared or similar
@@ -1202,6 +1217,21 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 ast::Expr::Call(Box::new(target), args)
+            }
+            NodeKind::IndexExpr => {
+                let mut nodes = node.children.iter().filter_map(|c| match c {
+                    SyntaxElement::Node(n) => Some(n),
+                    _ => None,
+                });
+                let base = nodes
+                    .next()
+                    .map(|n| self.lower_expr(n))
+                    .unwrap_or(ast::Expr::Literal(ast::Literal::Nil));
+                let index = nodes
+                    .next()
+                    .map(|n| self.lower_expr(n))
+                    .unwrap_or(ast::Expr::Literal(ast::Literal::Nil));
+                ast::Expr::Index(Box::new(base), Box::new(index))
             }
             NodeKind::MemberExpr => {
                 let target = self.lower_element(&node.children[0]);
@@ -2160,6 +2190,10 @@ impl<'a> Lowerer<'a> {
                 Box::new(self.substitute_expr(base, subst)),
                 name.clone(),
                 *span,
+            ),
+            ast::Expr::Index(base, index) => ast::Expr::Index(
+                Box::new(self.substitute_expr(base, subst)),
+                Box::new(self.substitute_expr(index, subst)),
             ),
             ast::Expr::Block(block) => ast::Expr::Block(self.substitute_block(block, subst)),
             ast::Expr::Given {
@@ -4950,5 +4984,17 @@ mod tests {
             NodeKind::Attributes,
             vec![SyntaxElement::Node(dummy)],
         ));
+
+        let mut subst = std::collections::HashMap::new();
+        subst.insert("N".to_string(), ast::Expr::Literal(ast::Literal::Int(1)));
+        let idx_expr = ast::Expr::Index(
+            Box::new(ast::Expr::Ident(
+                "arr".to_string(),
+                izel_span::Span::dummy(),
+            )),
+            Box::new(ast::Expr::Literal(ast::Literal::Int(0))),
+        );
+        let lowered_idx = lowerer.substitute_expr(&idx_expr, &subst);
+        assert!(matches!(lowered_idx, ast::Expr::Index(_, _)));
     }
 }

@@ -275,6 +275,17 @@ impl<'a> HirLowerer<'a> {
                 };
                 HirExpr::Ident(name, DefId(0), Type::Error, Span::dummy())
             }
+            ast::Expr::Index(base, idx) => HirExpr::Call(
+                Box::new(HirExpr::Ident(
+                    "index".to_string(),
+                    DefId(0),
+                    Type::Error,
+                    Span::dummy(),
+                )),
+                vec![self.lower_expr(base), self.lower_expr(idx)],
+                vec![],
+                Type::Error,
+            ),
             ast::Expr::Member(inner, name, span) => {
                 let def_id = self.get_def_id(*span);
                 HirExpr::Call(
@@ -960,5 +971,11 @@ mod tests {
         };
         let hir = lowerer.lower_module(&module);
         assert_eq!(hir.items.len(), 1);
+
+        let idx_hir = lowerer.lower_expr(&ast::Expr::Index(
+            Box::new(ast::Expr::Ident("arr".to_string(), Span::dummy())),
+            Box::new(ast::Expr::Literal(ast::Literal::Int(0))),
+        ));
+        assert!(matches!(idx_hir, HirExpr::Call(_, _, _, _)));
     }
 }

@@ -1679,6 +1679,10 @@ impl TypeChecker {
                 let inner_ty = self.lower_ast_type(inner);
                 Type::Pointer(Box::new(inner_ty), *m, type_system::Lifetime::Anonymous(0))
             }
+            ast::Type::Slice(inner) => {
+                let inner_ty = self.lower_ast_type(inner);
+                Type::Slice(Box::new(inner_ty))
+            }
             ast::Type::Witness(inner) => {
                 let inner_ty = self.lower_generic_arg(inner);
                 Type::Witness(Box::new(inner_ty))
@@ -1749,6 +1753,7 @@ impl TypeChecker {
         match ty {
             ast::Type::Prim(s) => s.clone(),
             ast::Type::Path(p, _) => p.join("::"),
+            ast::Type::Slice(inner) => format!("[{}]", self.type_to_string(inner)),
             ast::Type::SelfType => "Self".to_string(),
             _ => "".to_string(),
         }
@@ -1798,6 +1803,7 @@ impl TypeChecker {
             }
             (Type::Optional(o1), Type::Optional(o2)) => self.unify(o1, o2),
             (Type::Cascade(c1), Type::Cascade(c2)) => self.unify(c1, c2),
+            (Type::Slice(s1), Type::Slice(s2)) => self.unify(s1, s2),
             (Type::Pointer(p1, m1, l1), Type::Pointer(p2, m2, l2)) => {
                 m1 == m2 && l1 == l2 && self.unify(p1, p2)
             }
@@ -2196,6 +2202,47 @@ impl TypeChecker {
                     self.unify(&res_ty, &Type::Prim(PrimType::Void));
                 }
                 res_ty
+            }
+            ast::Expr::Index(base, idx) => {
+                let base_ty = self.infer_expr(base);
+                let idx_ty = self.infer_expr(idx);
+                let idx_pruned = match self.prune(&idx_ty) {
+                    Type::Witness(inner) | Type::BuiltinWitness(_, inner) => self.prune(&inner),
+                    other => other,
+                };
+                match idx_pruned {
+                    Type::Prim(p) if Self::is_integer_prim(p) => {}
+                    Type::Var(_) => {
+                        let u64_ty = Type::Prim(PrimType::U64);
+                        self.unify(&idx_pruned, &u64_ty);
+                    }
+                    Type::Error => {}
+                    other => {
+                        self.diagnostics
+                            .push(izel_diagnostics::Diagnostic::error().with_message(format!(
+                                "Index expression must be an integer, found {:?}",
+                                other
+                            )));
+                    }
+                }
+                let mut target = self.prune(&base_ty);
+                while let Type::Pointer(inner, _, _) = target {
+                    target = self.prune(&inner);
+                }
+                match target {
+                    Type::Slice(elem) => *elem,
+                    Type::Var(_) => self.new_var(),
+                    Type::Error => Type::Error,
+                    other => {
+                        self.diagnostics.push(
+                            izel_diagnostics::Diagnostic::error().with_message(format!(
+                                "Cannot index into non-slice type {:?}",
+                                other
+                            )),
+                        );
+                        Type::Error
+                    }
+                }
             }
             ast::Expr::Member(obj, field, _) => {
                 let ot = self.infer_expr(obj);
@@ -2817,6 +2864,7 @@ impl TypeChecker {
             }
             Type::Optional(inner)
             | Type::Cascade(inner)
+            | Type::Slice(inner)
             | Type::Pointer(inner, _, _)
             | Type::Assoc(inner, _)
             | Type::Witness(inner)
@@ -3161,9 +3209,10 @@ impl TypeChecker {
             Type::Pointer(_, _, l) => {
                 lifetimes.push(l.clone());
             }
-            Type::Optional(inner) | Type::Cascade(inner) | Type::BuiltinWitness(_, inner) => {
-                self.collect_lifetimes(&inner, lifetimes)
-            }
+            Type::Optional(inner)
+            | Type::Cascade(inner)
+            | Type::Slice(inner)
+            | Type::BuiltinWitness(_, inner) => self.collect_lifetimes(&inner, lifetimes),
             Type::Function { params, ret, .. } => {
                 for p in params {
                     self.collect_lifetimes(&p, lifetimes);
@@ -3194,7 +3243,10 @@ impl TypeChecker {
                 }
                 self.replace_elided_lifetimes(inner, lifetime);
             }
-            Type::Optional(inner) | Type::Cascade(inner) | Type::BuiltinWitness(_, inner) => {
+            Type::Optional(inner)
+            | Type::Cascade(inner)
+            | Type::Slice(inner)
+            | Type::BuiltinWitness(_, inner) => {
                 self.replace_elided_lifetimes(inner, lifetime);
             }
             Type::Function { params, ret, .. } => {
@@ -3229,6 +3281,7 @@ impl TypeChecker {
             },
             Type::Optional(inner) => Type::Optional(Box::new(self.substitute_type(inner, mapping))),
             Type::Cascade(inner) => Type::Cascade(Box::new(self.substitute_type(inner, mapping))),
+            Type::Slice(inner) => Type::Slice(Box::new(self.substitute_type(inner, mapping))),
             Type::Pointer(inner, m, l) => Type::Pointer(
                 Box::new(self.substitute_type(inner, mapping)),
                 *m,
@@ -8205,6 +8258,50 @@ mod tests {
                 Box::new(Type::Prim(PrimType::U64))
             ))
         );
+
+        tc.pop_scope();
+    }
+
+    #[test]
+    fn test_slice_and_index_edge_cases() {
+        let mut tc = TypeChecker::new();
+        tc.push_scope();
+        let span = izel_span::Span::dummy();
+
+        let slice_ast = ast::Type::Slice(Box::new(ast::Type::Prim("i32".to_string())));
+        assert_eq!(tc.type_to_string(&slice_ast), "[i32]");
+
+        let s1 = Type::Slice(Box::new(Type::Prim(PrimType::I32)));
+        let s2 = Type::Slice(Box::new(Type::Prim(PrimType::I32)));
+        assert!(tc.unify(&s1, &s2));
+
+        let mut mapping = std::collections::HashMap::new();
+        mapping.insert("T".to_string(), ast::Expr::Literal(ast::Literal::Int(1)));
+        let sub = tc.substitute_type(
+            &Type::Slice(Box::new(Type::Param("T".to_string()))),
+            &mapping,
+        );
+        assert_eq!(sub, Type::Slice(Box::new(Type::Param("T".to_string()))));
+
+        // Index with Type::Var index and Type::Var base
+        let var_base = tc.new_var();
+        let var_idx = tc.new_var();
+        tc.define("vbase".to_string(), var_base);
+        tc.define("vidx".to_string(), var_idx);
+        let _ = tc.infer_expr(&ast::Expr::Index(
+            Box::new(ast::Expr::Ident("vbase".to_string(), span)),
+            Box::new(ast::Expr::Ident("vidx".to_string(), span)),
+        ));
+
+        // Index with non-integer index and non-slice base
+        tc.define("bad_base".to_string(), Type::Prim(PrimType::I32));
+        tc.define("bad_idx".to_string(), Type::Prim(PrimType::Bool));
+        let err_res = tc.infer_expr(&ast::Expr::Index(
+            Box::new(ast::Expr::Ident("bad_base".to_string(), span)),
+            Box::new(ast::Expr::Ident("bad_idx".to_string(), span)),
+        ));
+        assert_eq!(err_res, Type::Error);
+        assert!(!tc.diagnostics.is_empty());
 
         tc.pop_scope();
     }
