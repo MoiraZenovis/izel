@@ -16,6 +16,7 @@ pub struct MirLowerer {
     pub check_contracts: bool,
     current_ensures: Vec<HirExpr>,
     loop_stack: Vec<(BlockId, BlockId)>,
+    active_zones: Vec<String>,
 }
 
 impl Default for MirLowerer {
@@ -38,12 +39,14 @@ impl MirLowerer {
             check_contracts: false,
             current_ensures: Vec::new(),
             loop_stack: Vec::new(),
+            active_zones: Vec::new(),
         }
     }
 
     pub fn lower_forge(&mut self, forge: &HirForge) -> MirBody {
         self.vars.clear();
         self.loop_stack.clear();
+        self.active_zones.clear();
         self.current_ensures = forge.ensures.clone();
         self.body.arg_count = forge.params.len();
         self.forge_name = forge.name.clone();
@@ -88,6 +91,19 @@ impl MirLowerer {
 
     fn write_variable(&mut self, var: DefId, local: Local) {
         self.vars.insert(var, local);
+    }
+
+    fn resolve_ident_local(&mut self, ident_name: &str, var: DefId, ty: &Type) -> Local {
+        if !self.vars.contains_key(&var) && self.active_zones.iter().any(|z| z == ident_name) {
+            let local_ty = if matches!(ty, Type::Error) {
+                Type::Prim(PrimType::ZoneAllocator)
+            } else {
+                ty.clone()
+            };
+            let local = self.new_local(ident_name.to_string(), local_ty);
+            self.write_variable(var, local);
+        }
+        self.read_variable(var)
     }
 
     fn read_variable(&mut self, var: DefId) -> Local {
@@ -189,11 +205,12 @@ impl MirLowerer {
                 };
                 Rvalue::Use(Operand::Constant(constant))
             }
-            HirExpr::Ident(_, var, _ty, _) => {
-                let local = self.read_variable(*var);
+            HirExpr::Ident(ident_name, var, ty, _) => {
+                let local = self.resolve_ident_local(ident_name, *var, ty);
                 Rvalue::Use(Operand::Copy(local))
             }
             HirExpr::Zone { name, body, .. } => {
+                self.active_zones.push(name.clone());
                 self.body.blocks[self.current_block]
                     .instructions
                     .push(Instruction::ZoneEnter(name.clone()));
@@ -201,6 +218,7 @@ impl MirLowerer {
                 self.body.blocks[self.current_block]
                     .instructions
                     .push(Instruction::ZoneExit(name.clone()));
+                self.active_zones.pop();
                 rv
             }
             HirExpr::Binary(op, left, right, _) => {
@@ -226,8 +244,8 @@ impl MirLowerer {
             }
             HirExpr::Unary(op, inner, _) => match op {
                 UnaryOp::Ref(is_mut) => {
-                    if let HirExpr::Ident(_, def_id, _, _) = inner.as_ref() {
-                        let local = self.read_variable(*def_id);
+                    if let HirExpr::Ident(ident_name, def_id, ty, _) = inner.as_ref() {
+                        let local = self.resolve_ident_local(ident_name, *def_id, ty);
                         Rvalue::Ref(local, *is_mut)
                     } else {
                         let rv = self.lower_expr(inner);
@@ -1108,6 +1126,15 @@ mod tests {
 
         assert!(found_enter);
         assert!(found_exit);
+
+        lowerer.active_zones.push("typed_zone".to_string());
+        let zlocal = lowerer.resolve_ident_local(
+            "typed_zone",
+            DefId(999),
+            &Type::Prim(PrimType::ZoneAllocator),
+        );
+        assert_eq!(lowerer.body.locals[zlocal.0].name, "typed_zone");
+        lowerer.active_zones.pop();
     }
 
     #[test]

@@ -275,6 +275,11 @@ impl BorrowChecker {
                 match instr {
                     Instruction::ZoneEnter(name) => {
                         active_zones.push(name.clone());
+                        for (idx, local_data) in mir.locals.iter().enumerate() {
+                            if local_data.name == *name {
+                                initialized.insert(Local(idx));
+                            }
+                        }
                     }
                     Instruction::ZoneExit(name) => {
                         if active_zones.last() != Some(name) {
