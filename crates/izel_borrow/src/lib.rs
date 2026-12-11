@@ -182,15 +182,13 @@ impl BorrowChecker {
                             intersected.retain(|l| params.contains(l));
                         }
                         intersected
-                    } else if node == mir.entry {
-                        params.clone()
                     } else {
-                        FxHashSet::default()
+                        debug_assert_eq!(node, mir.entry);
+                        params.clone()
                     }
-                } else if node == mir.entry {
-                    params.clone()
                 } else {
-                    FxHashSet::default()
+                    debug_assert_eq!(node, mir.entry);
+                    params.clone()
                 };
 
                 let mut state = new_in.clone();
@@ -475,7 +473,7 @@ impl BorrowChecker {
                 if !self.is_type_copyable(ty) {
                     if let Operand::Move(_) = op {
                         initialized.remove(local);
-                    } else if let Operand::Copy(_) = op {
+                    } else {
                         self.errors.push(format!(
                             "Cannot copy non-copyable type {:?} for variable {}",
                             ty, mir.locals[local.0].name
@@ -933,5 +931,58 @@ mod tests {
         let mut bc = BorrowChecker::new();
         let res = bc.check(&mir);
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn test_borrow_remaining_edge_paths() {
+        use izel_mir::{BasicBlock, Constant, LocalData, Terminator};
+        let mut checker = BorrowChecker::new();
+
+        // Empty MirBody (no entry node in graph)
+        let mut empty_mir = MirBody::new();
+        empty_mir.blocks.clear();
+        let _ = checker.check(&empty_mir);
+
+        // Block with no terminator, zone call with non-zone arg, and borrow in another block
+        let mut mir = MirBody::new();
+        mir.locals.push(LocalData {
+            name: "x".to_string(),
+            ty: Type::Adt(izel_resolve::DefId(1)),
+        });
+        mir.locals.push(LocalData {
+            name: "r".to_string(),
+            ty: Type::Pointer(
+                Box::new(Type::Adt(izel_resolve::DefId(1))),
+                false,
+                izel_typeck::type_system::Lifetime::Static,
+            ),
+        });
+        let b1 = mir.blocks.add_node(BasicBlock {
+            instructions: vec![
+                Instruction::Call(
+                    None,
+                    "zone_enter".to_string(),
+                    vec![Operand::Constant(Constant::Str("z".to_string()))],
+                ),
+                Instruction::Assign(Local(0), Rvalue::Use(Operand::Constant(Constant::Int(1)))),
+                Instruction::Call(
+                    None,
+                    "tide_spawn".to_string(),
+                    vec![Operand::Copy(Local(0))],
+                ),
+                Instruction::Assign(Local(1), Rvalue::Ref(Local(0), false)),
+            ],
+            terminator: None,
+        });
+        mir.blocks[mir.entry].terminator = Some(Terminator::Goto(b1));
+        let b2 = mir.blocks.add_node(BasicBlock {
+            instructions: vec![Instruction::Assign(
+                Local(0),
+                Rvalue::Use(Operand::Move(Local(0))),
+            )],
+            terminator: None,
+        });
+        mir.blocks[b1].terminator = Some(Terminator::Goto(b2));
+        let _ = checker.check(&mir);
     }
 }

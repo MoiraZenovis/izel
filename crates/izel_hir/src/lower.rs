@@ -566,11 +566,9 @@ mod tests {
         let hir = lowerer.lower_module(&module);
 
         assert!(matches!(hir.items[0], HirItem::Forge(_)));
-        let mut forge_opt = None;
-        if let HirItem::Forge(f) = &hir.items[0] {
-            forge_opt = Some(f);
-        }
-        let forge = forge_opt.expect("expected forge item");
+        let HirItem::Forge(forge) = &hir.items[0] else {
+            panic!("expected forge item");
+        };
 
         assert_eq!(forge.def_id, DefId(10));
         assert_eq!(forge.ret_type, Type::Prim(PrimType::Bool));
@@ -826,5 +824,116 @@ mod tests {
             lowerer.lower_expr(&each_expr),
             HirExpr::Each { ref var, .. } if var == "item"
         ));
+    }
+
+    #[test]
+    fn lower_stmt_and_expr_cover_remaining_hir_branches() {
+        let resolver = izel_resolve::Resolver::new(None);
+        let mut def_types = rustc_hash::FxHashMap::default();
+        let m_mut_span = Span::new(
+            izel_span::BytePos(10),
+            izel_span::BytePos(15),
+            izel_span::SourceId(0),
+        );
+        let m_lit_span = Span::new(
+            izel_span::BytePos(20),
+            izel_span::BytePos(25),
+            izel_span::SourceId(0),
+        );
+        let m_nonfn_span = Span::new(
+            izel_span::BytePos(30),
+            izel_span::BytePos(35),
+            izel_span::SourceId(0),
+        );
+        {
+            let mut map = resolver.def_ids.write().unwrap();
+            map.insert(m_mut_span, DefId(100));
+            map.insert(m_lit_span, DefId(101));
+            map.insert(m_nonfn_span, DefId(102));
+        }
+        def_types.insert(
+            DefId(100),
+            Type::Function {
+                params: vec![Type::Pointer(
+                    Box::new(Type::Prim(PrimType::I32)),
+                    true,
+                    izel_typeck::type_system::Lifetime::Static,
+                )],
+                ret: Box::new(Type::Prim(PrimType::I64)),
+                effects: izel_typeck::type_system::EffectSet::Concrete(vec![]),
+            },
+        );
+        def_types.insert(
+            DefId(101),
+            Type::Function {
+                params: vec![Type::Pointer(
+                    Box::new(Type::Prim(PrimType::I32)),
+                    false,
+                    izel_typeck::type_system::Lifetime::Static,
+                )],
+                ret: Box::new(Type::Prim(PrimType::Bool)),
+                effects: izel_typeck::type_system::EffectSet::Concrete(vec![]),
+            },
+        );
+        def_types.insert(DefId(102), Type::Prim(PrimType::I32));
+
+        let lowerer = HirLowerer::new(&resolver, &def_types);
+        let stmts = vec![
+            ast::Stmt::Let {
+                pat: ast::Pattern::Wildcard,
+                ty: None,
+                init: Some(ast::Expr::Path(vec![], vec![])),
+                span: Span::dummy(),
+            },
+            ast::Stmt::Expr(ast::Expr::Call(
+                Box::new(ast::Expr::Member(
+                    Box::new(ast::Expr::Ident("x".to_string(), Span::dummy())),
+                    "mut_m".to_string(),
+                    m_mut_span,
+                )),
+                vec![],
+            )),
+            ast::Stmt::Expr(ast::Expr::Call(
+                Box::new(ast::Expr::Member(
+                    Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+                    "lit_m".to_string(),
+                    m_lit_span,
+                )),
+                vec![],
+            )),
+            ast::Stmt::Expr(ast::Expr::Call(
+                Box::new(ast::Expr::Member(
+                    Box::new(ast::Expr::Ident("x".to_string(), Span::dummy())),
+                    "nonfn_m".to_string(),
+                    m_nonfn_span,
+                )),
+                vec![],
+            )),
+        ];
+        let body = ast::Block {
+            stmts,
+            expr: None,
+            span: Span::dummy(),
+        };
+        let forge = ast::Forge {
+            name: "f".to_string(),
+            name_span: Span::dummy(),
+            visibility: ast::Visibility::Open,
+            is_flow: false,
+            generic_params: vec![],
+            params: vec![],
+            ret_type: ast::Type::Prim("void".to_string()),
+            effects: vec![],
+            attributes: vec![],
+            requires: vec![],
+            ensures: vec![],
+            body: Some(body),
+            span: Span::dummy(),
+        };
+        let module = ast::Module {
+            items: vec![ast::Item::Forge(forge)],
+        };
+        let hir = lowerer.lower_module(&module);
+        assert_eq!(hir.items.len(), 1);
     }
 }
