@@ -408,3 +408,22 @@ fn resolver_covers_tilde_reassignment_leaf_module_and_invalid_spans() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resolver_zone_expr_ignores_invalid_ident_span_without_panicking() {
+    let mut resolver = Resolver::new(None);
+    let bad_span = Span::new(
+        izel_span::BytePos(999),
+        izel_span::BytePos(1005),
+        SourceId(0),
+    );
+    let zone_node = SyntaxNode::new(
+        NodeKind::ZoneExpr,
+        vec![SyntaxElement::Token(Token {
+            kind: TokenKind::Ident,
+            span: bad_span,
+        })],
+    );
+    let root = SyntaxNode::new(NodeKind::SourceFile, vec![SyntaxElement::Node(zone_node)]);
+    resolver.resolve_source_file(&root, "");
+}

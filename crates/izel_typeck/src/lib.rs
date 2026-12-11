@@ -2286,6 +2286,17 @@ impl TypeChecker {
                 }
 
                 if let ast::Expr::Member(obj, method, _) = callee.as_ref() {
+                    if method == "alloc" && args.len() == 1 {
+                        let obj_ty = self.infer_expr(obj);
+                        if self.prune(&obj_ty) == Type::Prim(PrimType::ZoneAllocator) {
+                            let val_ty = self.infer_expr(&args[0].value);
+                            return Type::Pointer(
+                                Box::new(val_ty),
+                                true,
+                                type_system::Lifetime::Anonymous(0),
+                            );
+                        }
+                    }
                     if method == "allocator" && args.is_empty() {
                         if let ast::Expr::Ident(name, _) = obj.as_ref() {
                             if name == "zone" {
@@ -3847,6 +3858,20 @@ mod tests {
             Span::dummy(),
         );
         assert!(matches!(tc3.infer_expr(&non_witness_value), Type::Var(_)));
+
+        let non_zone_alloc = ast::Expr::Call(
+            Box::new(ast::Expr::Member(
+                Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+                "alloc".to_string(),
+                Span::dummy(),
+            )),
+            vec![ast::Arg {
+                label: None,
+                value: ast::Expr::Literal(ast::Literal::Int(2)),
+                span: Span::dummy(),
+            }],
+        );
+        assert!(matches!(tc3.infer_expr(&non_zone_alloc), Type::Var(_)));
     }
 
     #[test]
