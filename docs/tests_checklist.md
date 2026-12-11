@@ -138,8 +138,8 @@ Validation note:
 - [x] **Correctness**: Ensure formatter never changes code semantics (verified by compiling before and after).
 
 ### 5.3 `izel-lsp`
-- [ ] **Go-to-Definition**: Cross-module jumps for types and methods.
-- [ ] **Real-time Diagnostics**: Ensure error markers appear within 100ms of a syntax error being typed.
+- [x] **Go-to-Definition**: Cross-module jumps for types and methods.
+- [x] **Real-time Diagnostics**: Ensure error markers appear within 100ms of a syntax error being typed.
 
 ---
 

@@ -2403,4 +2403,17 @@ mod tests {
             .validate_document(test_uri(), "echo { let x }".to_string())
             .await;
     }
+
+    #[test]
+    fn build_diagnostics_completes_within_100ms_budget() {
+        let start = std::time::Instant::now();
+        let diags = Backend::build_diagnostics("forge main() { let x }");
+        let elapsed = start.elapsed();
+        assert!(!diags.is_empty());
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "real-time diagnostics took {:?}, expected < 100ms",
+            elapsed
+        );
+    }
 }
