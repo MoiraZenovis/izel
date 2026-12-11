@@ -559,29 +559,42 @@ mod tests {
             span: sp(106),
         };
 
+        let echo = ast::Echo {
+            body: ast::Block {
+                stmts: vec![],
+                expr: None,
+                span: sp(107),
+            },
+            attributes: vec![],
+            span: sp(108),
+        };
         let module = ast::Module {
-            items: vec![ast::Item::Forge(forge)],
+            items: vec![ast::Item::Forge(forge), ast::Item::Echo(echo)],
         };
         let lowerer = HirLowerer::new(&resolver, &def_types);
         let hir = lowerer.lower_module(&module);
 
-        assert!(matches!(&hir.items[0], HirItem::Forge(_)));
-        if let HirItem::Forge(forge) = &hir.items[0] {
-            assert_eq!(forge.def_id, DefId(10));
-            assert_eq!(forge.ret_type, Type::Prim(PrimType::Bool));
-            assert_eq!(forge.params[0].def_id, DefId(11));
-            assert_eq!(forge.params[0].ty, Type::Prim(PrimType::I64));
-            assert!(forge.params[0].default_value.is_some());
+        let mut checked_forge = false;
+        for item in &hir.items {
+            if let HirItem::Forge(forge) = item {
+                assert_eq!(forge.def_id, DefId(10));
+                assert_eq!(forge.ret_type, Type::Prim(PrimType::Bool));
+                assert_eq!(forge.params[0].def_id, DefId(11));
+                assert_eq!(forge.params[0].ty, Type::Prim(PrimType::I64));
+                assert!(forge.params[0].default_value.is_some());
 
-            assert!(matches!(
-                &forge.requires[0],
-                HirExpr::Call(_, _, _, ty) if *ty == Type::Prim(PrimType::I32)
-            ));
+                assert!(matches!(
+                    &forge.requires[0],
+                    HirExpr::Call(_, _, _, ty) if *ty == Type::Prim(PrimType::I32)
+                ));
 
-            let HirBlock { stmts, expr, .. } = forge.body.as_ref().expect("forge body");
-            assert_eq!(stmts.len(), 1);
-            assert!(expr.is_some());
+                let HirBlock { stmts, expr, .. } = forge.body.as_ref().expect("forge body");
+                assert_eq!(stmts.len(), 1);
+                assert!(expr.is_some());
+                checked_forge = true;
+            }
         }
+        assert!(checked_forge);
     }
 
     #[test]
