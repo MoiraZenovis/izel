@@ -93,6 +93,18 @@ impl MirLowerer {
         self.vars.insert(var, local);
     }
 
+    fn is_type_copyable(ty: &Type) -> bool {
+        match ty {
+            Type::Prim(_) => true,
+            Type::Pointer(_, is_mut, _) => !*is_mut,
+            Type::Optional(inner) | Type::Witness(inner) | Type::BuiltinWitness(_, inner) => {
+                Self::is_type_copyable(inner)
+            }
+            Type::Error => true,
+            _ => false,
+        }
+    }
+
     fn resolve_ident_local(&mut self, ident_name: &str, var: DefId, ty: &Type) -> Local {
         if !self.vars.contains_key(&var) && self.active_zones.iter().any(|z| z == ident_name) {
             let local_ty = if matches!(ty, Type::Error) {
@@ -207,7 +219,12 @@ impl MirLowerer {
             }
             HirExpr::Ident(ident_name, var, ty, _) => {
                 let local = self.resolve_ident_local(ident_name, *var, ty);
-                Rvalue::Use(Operand::Copy(local))
+                let local_ty = self.body.locals[local.0].ty.clone();
+                if Self::is_type_copyable(&local_ty) {
+                    Rvalue::Use(Operand::Copy(local))
+                } else {
+                    Rvalue::Use(Operand::Move(local))
+                }
             }
             HirExpr::Zone { name, body, .. } => {
                 self.active_zones.push(name.clone());
