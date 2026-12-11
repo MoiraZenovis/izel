@@ -826,8 +826,47 @@ impl<'a> Lowerer<'a> {
     }
 
     pub fn lower_pattern(&self, node: &SyntaxNode) -> ast::Pattern {
+        let mut is_or = false;
+        let mut is_variant_or_struct = false;
+        let mut is_variant = false;
+
+        for child in &node.children {
+            match child {
+                SyntaxElement::Token(tok)
+                    if matches!(tok.kind, TokenKind::Bar | TokenKind::Pipe) =>
+                {
+                    is_or = true;
+                }
+                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenBrace => {
+                    is_variant_or_struct = true;
+                }
+                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenParen => {
+                    is_variant = true;
+                }
+                _ => {}
+            }
+        }
+
+        if is_or {
+            let mut alternatives = Vec::new();
+            for child in &node.children {
+                if let SyntaxElement::Node(n) = child {
+                    if n.kind == NodeKind::Pattern {
+                        alternatives.push(self.lower_pattern(n));
+                    }
+                }
+            }
+            return ast::Pattern::Or(alternatives);
+        }
+
         let mut name = String::new();
-        let mut children_iter = node.children.iter();
+        let mut children_iter = node.children.iter().filter(|el| {
+            !matches!(
+                el,
+                SyntaxElement::Token(t)
+                    if matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)
+            )
+        });
 
         if let Some(SyntaxElement::Token(t)) = children_iter.next() {
             match t.kind {
@@ -844,7 +883,6 @@ impl<'a> Lowerer<'a> {
                 | TokenKind::True
                 | TokenKind::False
                 | TokenKind::Nil => {
-                    // Extract literal identically to lower_expr
                     let text = &self.source[t.span.lo.0 as usize..t.span.hi.0 as usize];
                     let lit = if matches!(t.kind, TokenKind::Int { .. }) {
                         ast::Literal::Int(text.replace("_", "").parse::<i128>().unwrap_or(0))
@@ -902,48 +940,15 @@ impl<'a> Lowerer<'a> {
                     let ident_span = t.span;
                     name =
                         self.source[ident_span.lo.0 as usize..ident_span.hi.0 as usize].to_string();
-                    if name == "_" {
-                        return ast::Pattern::Wildcard;
+                    if !is_variant && !is_variant_or_struct {
+                        if name == "_" {
+                            return ast::Pattern::Wildcard;
+                        }
+                        return ast::Pattern::Ident(name, false, ident_span);
                     }
-                    return ast::Pattern::Ident(name, false, ident_span);
                 }
                 _ => {}
             }
-        }
-
-        // Handle Or patterns, assuming length 3 (Token, Pipe, Token) via flattening in parser
-        // It's technically recursive, so let's check for Or pattern:
-        let mut alternatives = Vec::new();
-        let mut is_or = false;
-        let mut is_variant_or_struct = false;
-        let mut is_variant = false;
-
-        for child in &node.children {
-            match child {
-                SyntaxElement::Token(tok) if tok.kind == TokenKind::Bar => {
-                    is_or = true;
-                }
-                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenBrace => {
-                    is_variant_or_struct = true;
-                }
-                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenParen => {
-                    is_variant = true;
-                }
-                _ => {}
-            }
-        }
-
-        if is_or {
-            for child in &node.children {
-                if let SyntaxElement::Node(n) = child {
-                    if n.kind == NodeKind::Pattern {
-                        alternatives.push(self.lower_pattern(n));
-                    }
-                }
-            }
-            // Because of simplifed parser, the first pat is basically the ident/literal before Pipe,
-            // but the parser grouped the later half. For brevity:
-            return ast::Pattern::Or(alternatives);
         }
 
         if is_variant {
@@ -960,7 +965,6 @@ impl<'a> Lowerer<'a> {
 
         if is_variant_or_struct {
             let fields = Vec::new();
-            // highly simplified, assuming standard parsing
             return ast::Pattern::Struct {
                 path: ast::Type::Prim(name),
                 fields,
@@ -2993,6 +2997,15 @@ mod tests {
         let wildcard_lowerer = Lowerer::new("_");
         let wildcard = wildcard_lowerer.lower_pattern(&parse_pattern_node("_"));
         assert!(matches!(wildcard, ast::Pattern::Wildcard));
+
+        let variant_lowerer = Lowerer::new("  Some(node)");
+        let variant = variant_lowerer.lower_pattern(&parse_pattern_node("  Some(node)"));
+        assert!(matches!(
+            variant,
+            ast::Pattern::Variant(ref name, ref args)
+                if name == "Some"
+                    && matches!(args.as_slice(), [ast::Pattern::Ident(n, false, _)] if n == "node")
+        ));
     }
 
     #[test]
