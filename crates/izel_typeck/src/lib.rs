@@ -1465,13 +1465,33 @@ impl TypeChecker {
         self.pop_scope();
     }
 
+    fn is_integer_prim(prim: PrimType) -> bool {
+        matches!(
+            prim,
+            PrimType::I8
+                | PrimType::I16
+                | PrimType::I32
+                | PrimType::I64
+                | PrimType::U8
+                | PrimType::U16
+                | PrimType::U32
+                | PrimType::U64
+        )
+    }
+
     fn resolve_binary_op(&mut self, lt: Type, rt: Type, weave: &str, method: &str) -> Type {
-        // 1. Primitive optimization
-        if matches!(self.prune(&lt), Type::Prim(_))
-            && matches!(self.prune(&rt), Type::Prim(_))
+        let pruned_lt = self.prune(&lt);
+        let pruned_rt = self.prune(&rt);
+        if matches!(pruned_lt, Type::Error) || matches!(pruned_rt, Type::Error) {
+            return Type::Error;
+        }
+
+        // 1. Primitive and type-variable optimization
+        if (matches!(pruned_lt, Type::Prim(_)) || matches!(pruned_lt, Type::Var(_)))
+            && (matches!(pruned_rt, Type::Prim(_)) || matches!(pruned_rt, Type::Var(_)))
             && self.unify(&lt, &rt)
         {
-            return lt;
+            return self.prune(&lt);
         }
 
         // 2. Trait lookup
@@ -1778,6 +1798,10 @@ impl TypeChecker {
             (Type::Optional(o), t) => self.unify(o, t),
             (Type::Cascade(c), t) => self.unify(c, t),
 
+            // Explicit `raw` witness satisfies BuiltinWitness<T>
+            (Type::BuiltinWitness(_, inner), Type::Witness(w))
+            | (Type::Witness(w), Type::BuiltinWitness(_, inner)) => self.unify(inner, w),
+
             // Witness promotion:
             // Value -> Witness: ONLY in proof mode
             (Type::Witness(w), t) => {
@@ -1789,7 +1813,6 @@ impl TypeChecker {
             }
             // Witness -> Value: Always allowed
             (t, Type::Witness(w)) => self.unify(t, w),
-
             // BuiltinWitness -> inner value: Always allowed (extract)
             (t, Type::BuiltinWitness(_, inner)) => self.unify(t, inner),
             // inner value -> BuiltinWitness: ONLY in proof mode
@@ -2039,8 +2062,21 @@ impl TypeChecker {
                 }
             }
             ast::Expr::Binary(op, lhs, rhs) => {
-                let lt = self.infer_expr(lhs);
-                let rt = self.infer_expr(rhs);
+                let mut lt = self.infer_expr(lhs);
+                let mut rt = self.infer_expr(rhs);
+                if matches!(lhs.as_ref(), ast::Expr::Literal(ast::Literal::Int(_))) {
+                    if let Type::Prim(p) = self.prune(&rt) {
+                        if Self::is_integer_prim(p) {
+                            lt = Type::Prim(p);
+                        }
+                    }
+                } else if matches!(rhs.as_ref(), ast::Expr::Literal(ast::Literal::Int(_))) {
+                    if let Type::Prim(p) = self.prune(&lt) {
+                        if Self::is_integer_prim(p) {
+                            rt = Type::Prim(p);
+                        }
+                    }
+                }
                 match op {
                     ast::BinaryOp::Add => self.resolve_binary_op(lt, rt, "std::ops::Add", "add"),
                     ast::BinaryOp::Sub => self.resolve_binary_op(lt, rt, "std::ops::Sub", "sub"),
@@ -2119,6 +2155,15 @@ impl TypeChecker {
             ast::Expr::Member(obj, field, _) => {
                 let ot = self.infer_expr(obj);
                 let pruned = self.prune(&ot);
+                if field == "value" {
+                    if let Type::Witness(inner) | Type::BuiltinWitness(_, inner) = &pruned {
+                        return Type::Function {
+                            params: vec![],
+                            ret: inner.clone(),
+                            effects: EffectSet::Concrete(vec![Effect::Pure]),
+                        };
+                    }
+                }
                 if let Type::Static(fields) = &pruned {
                     if let Some((_, fty)) = fields.iter().find(|(name, _)| name == field) {
                         return fty.clone();
@@ -7974,5 +8019,73 @@ mod tests {
             type_system::Lifetime::Static,
         );
         tc.replace_elided_lifetimes(&mut static_ptr, &type_system::Lifetime::Static);
+    }
+    #[test]
+    fn test_binary_op_error_literal_coercion_and_witness_value_paths() {
+        let mut tc = TypeChecker::with_builtins();
+        let span = Span::dummy();
+
+        // Error short-circuit in resolve_binary_op
+        assert_eq!(
+            tc.resolve_binary_op(
+                Type::Error,
+                Type::Prim(PrimType::I32),
+                "std::ops::Add",
+                "add"
+            ),
+            Type::Error
+        );
+        assert_eq!(
+            tc.resolve_binary_op(
+                Type::Prim(PrimType::I32),
+                Type::Error,
+                "std::ops::Add",
+                "add"
+            ),
+            Type::Error
+        );
+
+        // LHS literal integer coercion to RHS integer primitive (e.g., `1 + u64_var`)
+        tc.push_scope();
+        tc.define("x".to_string(), Type::Prim(PrimType::U64));
+        let lhs_lit = ast::Expr::Binary(
+            ast::BinaryOp::Add,
+            Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            Box::new(ast::Expr::Ident("x".to_string(), span)),
+        );
+        assert_eq!(tc.infer_expr(&lhs_lit), Type::Prim(PrimType::U64));
+        tc.define("s".to_string(), Type::Prim(PrimType::Str));
+        let lhs_lit_str = ast::Expr::Binary(
+            ast::BinaryOp::Add,
+            Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            Box::new(ast::Expr::Ident("s".to_string(), span)),
+        );
+        assert_eq!(tc.infer_expr(&lhs_lit_str), Type::Error);
+        let v = tc.new_var();
+        tc.define("v".to_string(), v);
+        let lhs_lit_var = ast::Expr::Binary(
+            ast::BinaryOp::Add,
+            Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            Box::new(ast::Expr::Ident("v".to_string(), span)),
+        );
+        assert_eq!(tc.infer_expr(&lhs_lit_var), Type::Prim(PrimType::I32));
+
+        // Explicit `raw` witness unifies with BuiltinWitness<T>, and `.value()` returns T
+        let nz = Type::BuiltinWitness(BuiltinWitness::NonZero, Box::new(Type::Prim(PrimType::I32)));
+        let raw_w = Type::Witness(Box::new(Type::Prim(PrimType::I32)));
+        assert!(tc.unify(&nz, &raw_w));
+        assert!(tc.unify(&raw_w, &nz));
+
+        tc.define("nz".to_string(), nz);
+        let val_call = ast::Expr::Call(
+            Box::new(ast::Expr::Member(
+                Box::new(ast::Expr::Ident("nz".to_string(), span)),
+                "value".to_string(),
+                span,
+            )),
+            vec![],
+        );
+        assert_eq!(tc.infer_expr(&val_call), Type::Prim(PrimType::I32));
+        tc.pop_scope();
     }
 }
