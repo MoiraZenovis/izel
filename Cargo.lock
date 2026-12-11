@@ -499,7 +499,6 @@ dependencies = [
  "izel_lexer",
  "izel_parser",
  "izel_span",
- "rustc-hash",
 ]
 
 [[package]]
@@ -527,7 +526,6 @@ dependencies = [
  "izel_resolve",
  "izel_span",
  "izel_typeck",
- "tracing",
 ]
 
 [[package]]
@@ -593,7 +591,6 @@ dependencies = [
  "izel_span",
  "izel_typeck",
  "rustc-hash",
- "serde",
 ]
 
 [[package]]
@@ -614,10 +611,8 @@ dependencies = [
 name = "izel_lexer"
 version = "0.1.0"
 dependencies = [
- "izel_diagnostics",
  "izel_span",
  "serde",
- "tracing",
 ]
 
 [[package]]
@@ -672,15 +667,12 @@ dependencies = [
  "izel_diagnostics",
  "izel_lexer",
  "izel_span",
- "tracing",
 ]
 
 [[package]]
 name = "izel_pm"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "tracing",
  "winnow",
 ]
 
@@ -699,12 +691,10 @@ version = "0.1.0"
 name = "izel_resolve"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "izel_lexer",
  "izel_parser",
  "izel_span",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -712,8 +702,6 @@ name = "izel_session"
 version = "0.1.0"
 dependencies = [
  "clap",
- "izel_diagnostics",
- "izel_span",
  "serde",
 ]
 
@@ -733,7 +721,6 @@ version = "0.1.0"
 name = "izel_typeck"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "izel_ast_lower",
  "izel_diagnostics",
  "izel_lexer",
@@ -741,7 +728,6 @@ dependencies = [
  "izel_resolve",
  "izel_span",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
