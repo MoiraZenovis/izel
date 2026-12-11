@@ -1277,7 +1277,8 @@ mod tests {
         let block = &lowerer.body.blocks[lowerer.current_block];
         assert!(block.instructions.iter().any(|instr| matches!(
             instr,
-            Instruction::Assert(_, msg) if msg.contains("division by zero: NonZero<i32> invariant violated")
+            Instruction::Assert(_, msg)
+                if msg.contains("division by zero: NonZero<i32> invariant violated")
         )));
     }
 }

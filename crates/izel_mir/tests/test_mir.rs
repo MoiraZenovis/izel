@@ -444,7 +444,10 @@ fn tco_rewrites_recursive_self_tail_call_to_header_loop() {
                 has_recursive_call = true;
             }
         }
-        if matches!(mir.blocks[node].terminator, Some(Terminator::Goto(target)) if target == mir.entry)
+        if matches!(
+            mir.blocks[node].terminator,
+            Some(Terminator::Goto(target)) if target == mir.entry
+        )
         {
             has_goto_entry = true;
         }

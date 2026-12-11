@@ -260,7 +260,16 @@ mod tests {
                 ],
             ),
             ("slice.iz", &["shape Slice<", "forge len", "forge get"]),
-            ("str.iz", &["impl str", "forge len", "forge starts_with", "forge contains", "forge trim"]),
+            (
+                "str.iz",
+                &[
+                    "impl str",
+                    "forge len",
+                    "forge starts_with",
+                    "forge contains",
+                    "forge trim",
+                ],
+            ),
             (
                 "marker.iz",
                 &[
@@ -316,7 +325,16 @@ mod tests {
                 ],
             ),
             ("path.iz", &["shape Path", "shape PathBuf", "impl Path", "impl PathBuf"]),
-            ("env.iz", &["forge args", "forge vars", "forge var", "forge current_dir", "forge temp_dir"]),
+            (
+                "env.iz",
+                &[
+                    "forge args",
+                    "forge vars",
+                    "forge var",
+                    "forge current_dir",
+                    "forge temp_dir",
+                ],
+            ),
             ("os.iz", &["OS-specific extensions", "shape OsString", "forge family", "forge exit"]),
             ("ffi.iz", &["shape CStr", "shape CString"]),
         ];

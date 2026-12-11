@@ -137,7 +137,10 @@ impl Licm {
                 .neighbors_directed(header, petgraph::Direction::Incoming)
             {
                 if pred.index() < header.index()
-                    && matches!(body.blocks[pred].terminator, Some(Terminator::Goto(t)) if t == header)
+                    && matches!(
+                        body.blocks[pred].terminator,
+                        Some(Terminator::Goto(t)) if t == header
+                    )
                 {
                     preheader = Some(pred);
                     break;

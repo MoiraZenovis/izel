@@ -2997,7 +2997,10 @@ mod tests {
         let codegen = Codegen::new(&context, "ffi_raw_interop", "");
         let ptr_ty = context.ptr_type(inkwell::AddressSpace::from(0));
         let i64_ty = context.i64_type();
-        let shape_ty = context.struct_type(&[context.i32_type().into(), context.i32_type().into()], false);
+        let shape_ty = context.struct_type(
+            &[context.i32_type().into(), context.i32_type().into()],
+            false,
+        );
 
         let fn_ty = ptr_ty.fn_type(&[], false);
         let func = codegen.module.add_function("raw_ffi_copy", fn_ty, None);
