@@ -118,11 +118,11 @@ Validation note:
     - [ ] Recursively call a `pure forge` 10,000,000 times to verify no stack overflow.
 
 ### 4.2 Code Generation Correctness
-- [ ] **FFI Interop**:
-    - [ ] Pass an Izel `shape` to C `memcpy` and back.
-    - [ ] Handle null pointers returned from C `malloc` within a `raw` block.
-- [ ] **Floating Point**:
-    - [ ] Verify IEEE 754 compliance for `f32` and `f64` arithmetic across different targets.
+- [x] **FFI Interop**:
+    - [x] Pass an Izel `shape` to C `memcpy` and back.
+    - [x] Handle null pointers returned from C `malloc` within a `raw` block.
+- [x] **Floating Point**:
+    - [x] Verify IEEE 754 compliance for `f32` and `f64` arithmetic across different targets.
 
 ---
 

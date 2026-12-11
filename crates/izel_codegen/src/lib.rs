@@ -2944,4 +2944,99 @@ mod tests {
         assert!(ir.contains("@llvm.vector.reduce.add.v4i32"));
         Ok(())
     }
+
+    #[test]
+    fn test_codegen_ieee754_f32_and_f64_arithmetic() -> Result<()> {
+        let context = Context::create();
+        let module = context.create_module("ieee754_floats");
+        let builder = context.create_builder();
+
+        let fn_ty = context.f64_type().fn_type(&[], false);
+        let function = module.add_function("float_ops", fn_ty, None);
+        let entry = context.append_basic_block(function, "entry");
+        builder.position_at_end(entry);
+
+        let mut mir_codegen = MirCodegen::new(&context, &module, &builder);
+
+        let f32_a = context.f32_type().const_float(1.5).into();
+        let f32_b = context.f32_type().const_float(2.25).into();
+        for op in [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Div,
+            BinOp::Eq,
+            BinOp::Lt,
+        ] {
+            let _ = mir_codegen.gen_bin_op(op, f32_a, f32_b)?;
+        }
+        let _ = mir_codegen.gen_un_op(UnOp::Neg, f32_a)?;
+
+        let f64_a = context.f64_type().const_float(3.5).into();
+        let f64_b = context.f64_type().const_float(0.5).into();
+        let sum64 = mir_codegen.gen_bin_op(BinOp::Add, f64_a, f64_b)?;
+        let _ = mir_codegen.gen_bin_op(BinOp::Div, sum64, f64_b)?;
+        builder.build_return(Some(&sum64))?;
+
+        let ir = module.print_to_string().to_string();
+        assert!(ir.contains("fadd float"));
+        assert!(ir.contains("fsub float"));
+        assert!(ir.contains("fmul float"));
+        assert!(ir.contains("fdiv float"));
+        assert!(ir.contains("fcmp oeq float"));
+        assert!(ir.contains("fcmp olt float"));
+        assert!(ir.contains("fneg float"));
+        assert!(ir.contains("fadd double"));
+        assert!(ir.contains("fdiv double"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_codegen_ffi_memcpy_and_malloc_null_pointer_in_raw() -> Result<()> {
+        let context = Context::create();
+        let codegen = Codegen::new(&context, "ffi_raw_interop", "");
+        let ptr_ty = context.ptr_type(inkwell::AddressSpace::from(0));
+        let i64_ty = context.i64_type();
+        let shape_ty = context.struct_type(&[context.i32_type().into(), context.i32_type().into()], false);
+
+        let fn_ty = ptr_ty.fn_type(&[], false);
+        let func = codegen.module.add_function("raw_ffi_copy", fn_ty, None);
+        let entry = context.append_basic_block(func, "entry");
+        let non_null_bb = context.append_basic_block(func, "non_null");
+        let null_bb = context.append_basic_block(func, "null_ptr");
+        codegen.builder.position_at_end(entry);
+
+        let malloc_fn = codegen.get_malloc()?;
+        let size = i64_ty.const_int(8, false);
+        let alloc_ptr = codegen
+            .builder
+            .build_call(malloc_fn, &[size.into()], "raw_buf")?
+            .try_as_basic_value()
+            .left()
+            .ok_or_else(|| anyhow!("malloc returned void"))?
+            .into_pointer_value();
+
+        let is_null = codegen.builder.build_is_null(alloc_ptr, "is_null")?;
+        codegen
+            .builder
+            .build_conditional_branch(is_null, null_bb, non_null_bb)?;
+
+        codegen.builder.position_at_end(non_null_bb);
+        let src_shape = codegen.builder.build_alloca(shape_ty, "src_shape")?;
+        let _ = codegen
+            .builder
+            .build_memcpy(alloc_ptr, 4, src_shape, 4, size)?;
+        codegen.builder.build_return(Some(&alloc_ptr))?;
+
+        codegen.builder.position_at_end(null_bb);
+        codegen
+            .builder
+            .build_return(Some(&ptr_ty.const_null()))?;
+
+        let ir = codegen.emit_llvm_ir();
+        assert!(ir.contains("@malloc"));
+        assert!(ir.contains("icmp eq ptr"));
+        assert!(ir.contains("@llvm.memcpy"));
+        Ok(())
+    }
 }
