@@ -680,3 +680,48 @@ fn borrow_checker_rejects_partial_branch_initialization_at_join() {
         .iter()
         .any(|e| e.contains("Use of uninitialized or moved variable: maybe_init")));
 }
+
+#[test]
+fn borrow_checker_resets_errors_between_functions() {
+    let mut bad_mir = MirBody::new();
+    let x = Local(0);
+    let y = Local(1);
+    let z = Local(2);
+    for name in ["x", "y", "z"] {
+        bad_mir.locals.push(LocalData {
+            name: name.to_string(),
+            ty: Type::Adt(izel_resolve::DefId(1)),
+        });
+    }
+    let block = bad_mir.blocks.node_weight_mut(bad_mir.entry).unwrap();
+    block.instructions.push(Instruction::Assign(
+        x,
+        Rvalue::Use(Operand::Constant(Constant::Int(1))),
+    ));
+    block
+        .instructions
+        .push(Instruction::Assign(y, Rvalue::Use(Operand::Move(x))));
+    block
+        .instructions
+        .push(Instruction::Assign(z, Rvalue::Use(Operand::Move(x))));
+
+    let mut good_mir = MirBody::new();
+    let a = Local(0);
+    good_mir.locals.push(LocalData {
+        name: "a".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+    good_mir
+        .blocks
+        .node_weight_mut(good_mir.entry)
+        .unwrap()
+        .instructions
+        .push(Instruction::Assign(
+            a,
+            Rvalue::Use(Operand::Constant(Constant::Int(42))),
+        ));
+
+    let mut checker = BorrowChecker::new();
+    assert!(checker.check(&bad_mir).is_err());
+    assert!(checker.check(&good_mir).is_ok());
+}

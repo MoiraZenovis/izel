@@ -30,6 +30,8 @@ impl BorrowChecker {
     }
 
     pub fn check(&mut self, mir: &MirBody) -> Result<(), Vec<String>> {
+        self.errors.clear();
+        self.borrows.clear();
         let liveness = LivenessAnalysis::compute(mir);
         let active_borrows = self.infer_borrow_regions(mir, &liveness);
         self.check_all(mir, &active_borrows);
