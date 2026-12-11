@@ -3140,4 +3140,157 @@ mod tests {
         assert!(ir.contains("@llvm.memcpy"));
         Ok(())
     }
+
+    #[test]
+    fn test_runtime_io_helpers_string_escapes_and_mixed_bin_un_ops() -> anyhow::Result<()> {
+        use std::ffi::CString;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        // io_error_kind_from_status all arms
+        assert_eq!(io_error_kind_from_status(0), 0);
+        assert_eq!(io_error_kind_from_status(-2), 5);
+        assert_eq!(io_error_kind_from_status(-12), 7);
+        assert_eq!(io_error_kind_from_status(2), 1);
+        assert_eq!(io_error_kind_from_status(5), 2);
+        assert_eq!(io_error_kind_from_status(17), 3);
+        assert_eq!(io_error_kind_from_status(4), 4);
+        assert_eq!(io_error_kind_from_status(22), 6);
+        assert_eq!(io_error_kind_from_status(999), 255);
+
+        // hex_nibble / decode_hex / c_ptr_to_string
+        assert_eq!(decode_hex("4A4b"), Ok(vec![0x4A, 0x4B]));
+        assert_eq!(decode_hex("123"), Err(-2));
+        assert_eq!(decode_hex("1Z"), Err(-2));
+        assert!(c_ptr_to_string(std::ptr::null()).is_none());
+
+        // Null pointer guards on FFI functions
+        unsafe {
+            let p = izel_io_read_file(std::ptr::null());
+            assert!(!p.is_null());
+            drop(CString::from_raw(p));
+            assert_eq!(izel_io_last_error_kind(), 255);
+
+            assert_eq!(izel_io_write_file(std::ptr::null(), std::ptr::null()), -1);
+            let dummy = CString::new("x").unwrap();
+            assert_eq!(izel_io_write_file(dummy.as_ptr(), std::ptr::null()), -1);
+            assert_eq!(izel_io_append_file(std::ptr::null(), std::ptr::null()), -1);
+            assert_eq!(izel_io_append_file(dummy.as_ptr(), std::ptr::null()), -1);
+            assert_eq!(izel_io_remove_file(std::ptr::null()), -1);
+            assert_eq!(izel_io_file_exists(std::ptr::null()), 0);
+
+            drop(CString::from_raw(izel_io_list_dir(std::ptr::null())));
+            drop(CString::from_raw(izel_io_list_dir_structured(
+                std::ptr::null(),
+            )));
+            drop(CString::from_raw(izel_io_read_file_bytes_hex(
+                std::ptr::null(),
+            )));
+            assert_eq!(
+                izel_io_write_file_bytes_hex(std::ptr::null(), std::ptr::null()),
+                -1
+            );
+            assert_eq!(
+                izel_io_write_file_bytes_hex(dummy.as_ptr(), std::ptr::null()),
+                -1
+            );
+        }
+
+        // Real temp dir operations including dir, file, symlink, missing, invalid hex
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("izel_codegen_io_{}", nonce));
+        std::fs::create_dir_all(&dir)?;
+        let file_path = dir.join("data.bin");
+        let file_c = CString::new(file_path.to_string_lossy().as_ref()).unwrap();
+        let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+        let missing_c = CString::new(dir.join("missing.txt").to_string_lossy().as_ref()).unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_path = dir.join("sym");
+            let _ = std::os::unix::fs::symlink(&file_path, &link_path);
+        }
+
+        let bad_hex = CString::new("ZZ").unwrap();
+        assert_eq!(
+            izel_io_write_file_bytes_hex(file_c.as_ptr(), bad_hex.as_ptr()),
+            -1
+        );
+        let good_hex = CString::new("4142").unwrap();
+        assert_eq!(
+            izel_io_write_file_bytes_hex(file_c.as_ptr(), good_hex.as_ptr()),
+            2
+        );
+        let dir_as_file = izel_io_write_file_bytes_hex(dir_c.as_ptr(), good_hex.as_ptr());
+        assert_eq!(dir_as_file, -1);
+
+        unsafe {
+            drop(CString::from_raw(izel_io_read_file_bytes_hex(
+                file_c.as_ptr(),
+            )));
+            drop(CString::from_raw(izel_io_read_file_bytes_hex(
+                missing_c.as_ptr(),
+            )));
+            drop(CString::from_raw(izel_io_read_file(missing_c.as_ptr())));
+        }
+
+        assert_eq!(izel_io_write_file(dir_c.as_ptr(), good_hex.as_ptr()), -1);
+        assert_eq!(izel_io_append_file(dir_c.as_ptr(), good_hex.as_ptr()), -1);
+        assert_eq!(
+            izel_io_append_file(missing_c.as_ptr(), good_hex.as_ptr()),
+            4
+        );
+        assert_eq!(izel_io_file_exists(missing_c.as_ptr()), 1);
+
+        unsafe {
+            drop(CString::from_raw(izel_io_list_dir(dir_c.as_ptr())));
+            drop(CString::from_raw(izel_io_list_dir(missing_c.as_ptr())));
+            drop(CString::from_raw(izel_io_list_dir_structured(
+                dir_c.as_ptr(),
+            )));
+            drop(CString::from_raw(izel_io_list_dir_structured(
+                missing_c.as_ptr(),
+            )));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // decode_izel_string_literal edge escapes
+        assert_eq!(
+            decode_izel_string_literal(r#""\r\0\'\x41\xZ\u{41}\u{ZZZZ}\u12\q""#),
+            "\r\0'AxZAuu12q"
+        );
+        assert_eq!(decode_izel_string_literal("\"abc\\"), "\"abc\\");
+
+        // Mixed int/float BinOp, float comparisons, and invalid UnOp errors
+        let context = Context::create();
+        let codegen = Codegen::new(&context, "ops_test", "");
+        let i_val: BasicValueEnum = context.i32_type().const_int(3, false).into();
+        let f_val: BasicValueEnum = context.f64_type().const_float(2.5).into();
+        let p_val: BasicValueEnum = context
+            .i8_type()
+            .ptr_type(inkwell::AddressSpace::from(0))
+            .const_null()
+            .into();
+
+        let fn_ty = context.void_type().fn_type(&[], false);
+        let f = codegen.module.add_function("ops_fn", fn_ty, None);
+        let bb = context.append_basic_block(f, "entry");
+        codegen.builder.position_at_end(bb);
+
+        let mut mir_cg = MirCodegen::new(&context, &codegen.module, &codegen.builder);
+        let _ = mir_cg.gen_bin_op(BinOp::Add, i_val, f_val)?;
+        let _ = mir_cg.gen_bin_op(BinOp::Add, f_val, i_val)?;
+        for op in [BinOp::Ne, BinOp::Le, BinOp::Gt, BinOp::Ge] {
+            let _ = mir_cg.gen_bin_op(op, f_val, f_val)?;
+        }
+        assert!(mir_cg.gen_un_op(UnOp::Not, f_val).is_err());
+        assert!(mir_cg.gen_un_op(UnOp::Neg, p_val).is_err());
+
+        // run_jit without _iz_main
+        assert!(codegen.run_jit().is_err());
+        Ok(())
+    }
 }
