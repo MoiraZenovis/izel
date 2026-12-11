@@ -1486,12 +1486,20 @@ impl TypeChecker {
             return Type::Error;
         }
 
-        // 1. Primitive and type-variable optimization
-        if (matches!(pruned_lt, Type::Prim(_)) || matches!(pruned_lt, Type::Var(_)))
-            && (matches!(pruned_rt, Type::Prim(_)) || matches!(pruned_rt, Type::Var(_)))
-            && self.unify(&lt, &rt)
+        // 1. Primitive, witness-wrapped primitive, and type-variable optimization
+        let inner_lt = match &pruned_lt {
+            Type::Witness(inner) | Type::BuiltinWitness(_, inner) => self.prune(inner),
+            _ => pruned_lt.clone(),
+        };
+        let inner_rt = match &pruned_rt {
+            Type::Witness(inner) | Type::BuiltinWitness(_, inner) => self.prune(inner),
+            _ => pruned_rt.clone(),
+        };
+        if (matches!(inner_lt, Type::Prim(_)) || matches!(inner_lt, Type::Var(_)))
+            && (matches!(inner_rt, Type::Prim(_)) || matches!(inner_rt, Type::Var(_)))
+            && self.unify(&inner_lt, &inner_rt)
         {
-            return self.prune(&lt);
+            return self.prune(&inner_lt);
         }
 
         // 2. Trait lookup
@@ -8095,6 +8103,12 @@ mod tests {
             vec![],
         );
         assert_eq!(tc.infer_expr(&val_call), Type::Prim(PrimType::I32));
+        let lhs_witness_binop = ast::Expr::Binary(
+            ast::BinaryOp::Add,
+            Box::new(ast::Expr::Ident("nz".to_string(), span)),
+            Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+        );
+        assert_eq!(tc.infer_expr(&lhs_witness_binop), Type::Prim(PrimType::I32));
         // Member assignment type mismatch
         tc.define(
             "rect".to_string(),
