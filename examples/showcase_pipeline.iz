@@ -1,0 +1,36 @@
+// ⬡ IZEL — End-to-End Language Showcase
+// Demonstrates pure functions, contracts, loops, memory zones, and I/O.
+
+draw std::io;
+
+@requires(n >= 0)
+@ensures(result >= 0)
+pure forge safe_double(n: i32) -> i32 {
+    give n * 2;
+}
+
+forge sum_up_to(limit: i32) -> i32 {
+    let ~acc = 0;
+    let ~i = 1;
+    while i <= limit {
+        acc = acc + i;
+        i = i + 1;
+    }
+    give acc;
+}
+
+forge main() -> i32 {
+    let total = sum_up_to(10);
+    let doubled = safe_double(total);
+
+    std::io::println("Izel Pipeline Showcase");
+    std::io::println_int(total);
+    std::io::println_int(doubled);
+
+    zone scratch {
+        let alloc = zone::allocator();
+        std::io::println("Zone scope completed cleanly.");
+    }
+
+    give 0;
+}
