@@ -167,10 +167,12 @@ impl Licm {
     pub fn run(body: &mut MirBody) {
         let mut back_edges = Vec::new();
         for edge_idx in body.blocks.edge_indices() {
-            if let Some((src, dst)) = body.blocks.edge_endpoints(edge_idx) {
-                if dst.index() <= src.index() {
-                    back_edges.push((src, dst));
-                }
+            let (src, dst) = body
+                .blocks
+                .edge_endpoints(edge_idx)
+                .expect("edge index must have endpoints");
+            if dst.index() <= src.index() {
+                back_edges.push((src, dst));
             }
         }
 
