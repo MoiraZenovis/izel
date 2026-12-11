@@ -233,6 +233,17 @@ fn main() -> Result<()> {
     println!("Generating LLVM IR...");
     let context = inkwell::context::Context::create();
     let mut codegen = izel_codegen::Codegen::new(&context, "main", &source);
+    if let Some(triple) = &session.options.target {
+        if session.options.run {
+            anyhow::bail!(
+                "--run (JIT) cannot be combined with cross-compilation --target '{}'",
+                triple
+            );
+        }
+        codegen
+            .module
+            .set_triple(&inkwell::targets::TargetTriple::create(triple));
+    }
     codegen.gen_module(&hir_module, &mir_bodies)?;
 
     let ir = codegen.emit_llvm_ir();

@@ -2145,7 +2145,7 @@ izel/
 - [x] Duality types (`dual shape`) with round-trip verification
 - [x] `echo` compile-time blocks
 - [x] `|>` pipeline operator
-- [ ] Iterator fusion optimizer pass (scaffolded in `izel_opt`)
+- [x] Iterator fusion optimizer pass (`PipelineFusion` in `izel_mir::optim`)
 
 ### Phase 4 — Standard Library v0.1 (Months 13–15)
 
@@ -2164,7 +2164,7 @@ izel/
 - [x] `izel-doc`
 - [x] `izel-lint`
 - [x] Full `izel` package manager with `Izel.toml`
-- [ ] Cross-compilation support
+- [x] Cross-compilation target triple support (`--target`)
 - [x] `#[derive(...)]` and procedural macro system
 
 ### Phase 6 — Optimization & Hardening (Months 19–22)

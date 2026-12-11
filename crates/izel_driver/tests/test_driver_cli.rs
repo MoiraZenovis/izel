@@ -402,3 +402,27 @@ fn cli_method_calls_borrow_receiver_without_copy_errors() {
         );
     }
 }
+
+#[test]
+fn cli_target_triple_sets_llvm_module_triple_and_rejects_jit() {
+    let src_path = temp_file("iz", "forge main() -> i32 { give 0; }");
+    let src_str = src_path.to_str().unwrap();
+
+    let ok_out = run_izelc(&[
+        src_str,
+        "--target",
+        "wasm32-unknown-unknown",
+        "--emit",
+        "llvm-ir",
+    ]);
+    assert!(ok_out.status.success(), "{:?}", ok_out);
+    let stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(stdout.contains("target triple = \"wasm32-unknown-unknown\""));
+
+    let err_out = run_izelc(&[src_str, "--target", "wasm32-unknown-unknown", "--run"]);
+    assert!(!err_out.status.success());
+    let stderr = String::from_utf8_lossy(&err_out.stderr);
+    assert!(stderr.contains("cannot be combined with cross-compilation --target"));
+
+    let _ = fs::remove_file(src_path);
+}
