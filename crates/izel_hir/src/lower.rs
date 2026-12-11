@@ -565,9 +565,8 @@ mod tests {
         let lowerer = HirLowerer::new(&resolver, &def_types);
         let hir = lowerer.lower_module(&module);
 
-        assert!(matches!(hir.items[0], HirItem::Forge(_)));
         let HirItem::Forge(forge) = &hir.items[0] else {
-            panic!("expected forge item");
+            panic!("expected forge item")
         };
 
         assert_eq!(forge.def_id, DefId(10));
@@ -711,6 +710,20 @@ mod tests {
         assert!(matches!(
             lowerer.lower_expr(&while_expr),
             HirExpr::While { .. }
+        ));
+
+        let non_ident_assign = ast::Stmt::Assign {
+            target: ast::Expr::Member(
+                Box::new(ast::Expr::Ident("x".to_string(), sp(206))),
+                "field".to_string(),
+                sp(206),
+            ),
+            expr: ast::Expr::Literal(ast::Literal::Int(4)),
+            span: sp(207),
+        };
+        assert!(matches!(
+            lowerer.lower_stmt(&non_ident_assign),
+            HirStmt::Expr(_)
         ));
 
         let ret_expr = ast::Expr::Return(Box::new(ast::Expr::Literal(ast::Literal::Int(0))));
