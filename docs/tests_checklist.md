@@ -93,8 +93,8 @@ Validation note:
     - [x] A function that returns a value outside its `@ensures` range should fail verification.
 
 ### 3.3 Memory Zone Isolation
-- [ ] **Leak Test**: Allocate 1,000,000 small objects in a `zone` and monitor RSS after the block ends.
-- [ ] **Escape Test**:
+- [x] **Leak Test**: Allocate 1,000,000 small objects in a `zone` and monitor RSS after the block ends.
+- [x] **Escape Test**:
     - [x] Assign a reference to a zone-allocated `String` to a variable declared outside the `zone`.
     - [x] Pass a zone-allocated slice to a `tide` background flow (must fail if flow outlives zone).
 

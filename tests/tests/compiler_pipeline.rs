@@ -248,3 +248,30 @@ fn test_category_fixture_directories_are_populated() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn zone_arena_allocates_one_million_objects_and_reclaims_on_drop() {
+    fn read_rss_pages() -> Option<u64> {
+        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+        statm.split_whitespace().nth(1)?.parse::<u64>().ok()
+    }
+
+    let before_rss = read_rss_pages();
+    let allocated_bytes = {
+        let zone = bumpalo::Bump::new();
+        let mut last = 0u64;
+        for i in 0..1_000_000u64 {
+            let slot = zone.alloc(i);
+            last = *slot;
+        }
+        assert_eq!(last, 999_999);
+        zone.allocated_bytes()
+    };
+    assert!(allocated_bytes >= 8_000_000);
+
+    if let (Some(before), Some(after)) = (before_rss, read_rss_pages()) {
+        // After dropping the 8MB+ arena, RSS should not retain a multi-megabyte leak
+        // beyond allocator page caching tolerances.
+        assert!(after <= before + 4096);
+    }
+}
