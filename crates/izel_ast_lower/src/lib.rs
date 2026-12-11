@@ -1318,6 +1318,8 @@ impl<'a> Lowerer<'a> {
                     else_expr,
                 }
             }
+            NodeKind::BreakExpr => ast::Expr::Break,
+            NodeKind::NextExpr => ast::Expr::Next,
             NodeKind::LoopExpr => {
                 let mut body = None;
                 for child in &node.children {
@@ -4809,6 +4811,14 @@ mod tests {
             NodeKind::StructLiteral,
             vec![SyntaxElement::Node(dummy.clone())],
         ));
+        assert_eq!(
+            lowerer.lower_expr(&SyntaxNode::new(NodeKind::NextExpr, vec![])),
+            ast::Expr::Next
+        );
+        assert_eq!(
+            lowerer.lower_expr(&SyntaxNode::new(NodeKind::BreakExpr, vec![])),
+            ast::Expr::Break
+        );
         let _ = lowerer.lower_expr(&SyntaxNode::new(
             NodeKind::LoopExpr,
             vec![tok(TokenKind::Loop), SyntaxElement::Node(dummy.clone())],

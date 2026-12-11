@@ -64,6 +64,8 @@ pub enum NodeKind {
     MacroCall,
     Arg,
     SeekExpr,
+    BreakExpr,
+    NextExpr,
     StaticDecl,
     EchoDecl,
     BridgeDecl,
