@@ -565,24 +565,23 @@ mod tests {
         let lowerer = HirLowerer::new(&resolver, &def_types);
         let hir = lowerer.lower_module(&module);
 
-        let HirItem::Forge(forge) = &hir.items[0] else {
-            panic!("expected forge item")
-        };
+        assert!(matches!(&hir.items[0], HirItem::Forge(_)));
+        if let HirItem::Forge(forge) = &hir.items[0] {
+            assert_eq!(forge.def_id, DefId(10));
+            assert_eq!(forge.ret_type, Type::Prim(PrimType::Bool));
+            assert_eq!(forge.params[0].def_id, DefId(11));
+            assert_eq!(forge.params[0].ty, Type::Prim(PrimType::I64));
+            assert!(forge.params[0].default_value.is_some());
 
-        assert_eq!(forge.def_id, DefId(10));
-        assert_eq!(forge.ret_type, Type::Prim(PrimType::Bool));
-        assert_eq!(forge.params[0].def_id, DefId(11));
-        assert_eq!(forge.params[0].ty, Type::Prim(PrimType::I64));
-        assert!(forge.params[0].default_value.is_some());
+            assert!(matches!(
+                &forge.requires[0],
+                HirExpr::Call(_, _, _, ty) if *ty == Type::Prim(PrimType::I32)
+            ));
 
-        assert!(matches!(
-            &forge.requires[0],
-            HirExpr::Call(_, _, _, ty) if *ty == Type::Prim(PrimType::I32)
-        ));
-
-        let HirBlock { stmts, expr, .. } = forge.body.as_ref().expect("forge body");
-        assert_eq!(stmts.len(), 1);
-        assert!(expr.is_some());
+            let HirBlock { stmts, expr, .. } = forge.body.as_ref().expect("forge body");
+            assert_eq!(stmts.len(), 1);
+            assert!(expr.is_some());
+        }
     }
 
     #[test]
