@@ -813,7 +813,7 @@ each i in 0..10 { ... }
 }
 ```
 
-Runtime note: `while` loops are covered by runtime integration tests. Broader `loop`/`each` and `break`/`next` lowering remains under active expansion.
+Runtime note: `while`, `loop`, `each`, `break`, and `next` are lowered across HIR and MIR and covered by MIR and runtime tests.
 
 ### 12.3 `break`, `next` (continue)
 
@@ -1638,14 +1638,14 @@ Desugars the following constructs into their canonical AST forms:
 
 | Pass | Description |
 |------|-------------|
-| Constant Folding | `izel_opt` pass scaffolded (currently no-op) |
+| Constant Folding | Implemented in `izel_mir::optim::ConstFold` (wired in `izel_driver`) and covered by tests |
 | Constant Propagation | Planned (not implemented in current pass pipeline) |
-| Dead Code Elimination | Implemented in `izel_mir::optim::Dce` and covered by tests |
+| Dead Code Elimination | Implemented in `izel_mir::optim::Dce` (wired in `izel_driver`) and covered by tests |
 | Dead Store Elimination | Partial via DCE assignment sweep; dedicated DSE pass pending |
-| Inlining | `izel_opt` pass scaffolded (currently no-op) |
-| Loop Invariant Code Motion | `izel_opt` pass scaffolded (currently no-op) |
-| Tail Call Optimization | Implemented during MIR lowering for self-tail calls; dedicated pass pending |
-| Pipeline Fusion | `izel_opt` pass scaffolded (currently no-op) |
+| Inlining | Implemented in `izel_mir::optim::Inline` and covered by tests |
+| Loop Invariant Code Motion | Implemented in `izel_mir::optim::Licm` (wired in `izel_driver`) and covered by tests |
+| Tail Call Optimization | Implemented during MIR lowering for self-tail calls and covered by tests |
+| Pipeline Fusion | Implemented in `izel_mir::optim::PipelineFusion` (wired in `izel_driver`) and covered by tests |
 | Escape Analysis | `izel_opt` pass scaffolded (currently no-op) |
 | Effect Optimization | Planned (not yet wired as a transformation pass) |
 | SROA | `izel_opt` pass scaffolded (currently no-op) |
