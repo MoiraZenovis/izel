@@ -146,7 +146,7 @@ Izel is not merely "another systems language." Below is a comparison of its nove
 
 **6. Composition, not inheritance.** `weave` (trait/interface) + implementation is the primary mechanism for polymorphism. Deep class hierarchies are an antipattern in Izel.
 
-**7. The pipeline is a first-class construct.** Data transformations are expressed as pipelines using `|>`. Current compiler builds preserve pipeline semantics and lower chains as regular call composition; the dedicated fusion pass is scaffolded and under active implementation.
+**7. The pipeline is a first-class construct.** Data transformations are expressed as pipelines using `|>`. The compiler lowers chained `|>` pipelines and runs the `PipelineFusion` MIR pass (`izel_mir::optim::PipelineFusion`) during compilation.
 
 **8. Compile time is powerful time.** Anything that can be resolved at compile time should be. `echo` blocks, `@requires`/`@ensures`, `Witness` types, and constant evaluation push work from runtime to compile time wherever possible.
 
@@ -857,7 +857,7 @@ forge make_adder(n: i32) -> bind(i32) -> i32 {
 
 ## 14. Iterators & Pipelines
 
-Izel's `|>` pipeline operator and iterator combinators are a primary programming model. Current compiler builds lower chained pipelines as regular call composition; the dedicated fusion pass is scaffolded and under active implementation.
+Izel's `|>` pipeline operator and iterator combinators are a primary programming model. The compiler lowers chained `|>` pipelines and runs the `PipelineFusion` MIR pass (`izel_mir::optim::PipelineFusion`) during compilation.
 
 ### 14.1 The `|>` Operator
 
@@ -1939,7 +1939,7 @@ path = "src/main.iz"
 | References | Available across open/workspace `.iz` documents with declaration filtering |
 | Rename | Prepare/rename endpoints apply workspace edits across matching open/workspace `.iz` documents |
 | Code Actions | Quick fix placeholders and source format action are available |
-| Inlay Hints | Placeholder type hints are available for unannotated `let` bindings |
+| Inlay Hints | Resolver/type-checker inferred type hints are shown for unannotated `let` bindings (with `:?` fallback) |
 | Semantic Tokens | Full and range semantic tokens are available from lexer token categories |
 | Formatting | Whole-document and range formatting are available via `izel-fmt` |
 
