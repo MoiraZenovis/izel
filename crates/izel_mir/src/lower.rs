@@ -477,6 +477,71 @@ impl MirLowerer {
                 self.current_block = exit_id;
                 Rvalue::Use(Operand::Constant(Constant::Bool(false)))
             }
+            HirExpr::Each { var, iter, body } => {
+                let iter_rv = self.lower_expr(iter);
+                let iter_op = self.rvalue_to_operand(iter_rv);
+
+                let cond_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+                let body_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+                let exit_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+
+                self.body
+                    .blocks
+                    .add_edge(self.current_block, cond_id, ControlFlow::Unconditional);
+                self.body.blocks[self.current_block].terminator = Some(Terminator::Goto(cond_id));
+
+                let cond_local =
+                    self.new_local("each_cond".to_string(), Type::Prim(PrimType::Bool));
+                self.body.blocks[cond_id].instructions.push(Instruction::Call(
+                    Some(cond_local),
+                    "iter_has_next".to_string(),
+                    vec![iter_op.clone()],
+                ));
+                self.body
+                    .blocks
+                    .add_edge(cond_id, body_id, ControlFlow::Conditional(true));
+                self.body
+                    .blocks
+                    .add_edge(cond_id, exit_id, ControlFlow::Conditional(false));
+                self.body.blocks[cond_id].terminator = Some(Terminator::SwitchInt(
+                    Operand::Move(cond_local),
+                    vec![(1, body_id)],
+                    exit_id,
+                ));
+
+                let item_local = self.new_local(var.clone(), Type::Error);
+                self.body.blocks[body_id].instructions.push(Instruction::Call(
+                    Some(item_local),
+                    "iter_next".to_string(),
+                    vec![iter_op],
+                ));
+
+                self.current_block = body_id;
+                self.loop_stack.push((cond_id, exit_id));
+                self.lower_block(body);
+                self.loop_stack.pop();
+                if self.body.blocks[self.current_block].terminator.is_none() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        cond_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(cond_id));
+                }
+
+                self.current_block = exit_id;
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
             HirExpr::Break => {
                 if let Some(&(_, exit_id)) = self.loop_stack.last() {
                     self.body.blocks.add_edge(
@@ -1130,6 +1195,31 @@ mod tests {
         };
         let _ = lowerer.lower_expr(&next_while);
 
-        assert!(lowerer.body.blocks.node_count() >= 7);
+        // Each loop with fallthrough and break/next support.
+        let fallthrough_each = HirExpr::Each {
+            var: "x".to_string(),
+            iter: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(3))),
+            body: HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&fallthrough_each);
+
+        let breaking_each = HirExpr::Each {
+            var: "y".to_string(),
+            iter: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(5))),
+            body: HirBlock {
+                stmts: vec![HirStmt::Expr(HirExpr::Break)],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&breaking_each);
+
+        assert!(lowerer.body.blocks.node_count() >= 13);
+        assert!(lowerer.body.locals.iter().any(|l| l.name == "x"));
+        assert!(lowerer.body.locals.iter().any(|l| l.name == "y"));
     }
 }

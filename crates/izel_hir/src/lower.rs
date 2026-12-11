@@ -241,6 +241,11 @@ impl<'a> HirLowerer<'a> {
             ast::Expr::Loop(body) => HirExpr::Loop {
                 body: self.lower_block(body),
             },
+            ast::Expr::Each { var, iter, body } => HirExpr::Each {
+                var: var.clone(),
+                iter: Box::new(self.lower_expr(iter)),
+                body: self.lower_block(body),
+            },
             ast::Expr::Break => HirExpr::Break,
             ast::Expr::Next => HirExpr::Next,
             ast::Expr::Return(e) => HirExpr::Return(Some(Box::new(self.lower_expr(e)))),
@@ -732,6 +737,20 @@ mod tests {
         assert!(matches!(
             lowerer.lower_expr(&ast::Expr::Next),
             HirExpr::Next
+        ));
+
+        let each_expr = ast::Expr::Each {
+            var: "item".to_string(),
+            iter: Box::new(ast::Expr::Literal(ast::Literal::Int(10))),
+            body: ast::Block {
+                stmts: vec![],
+                expr: None,
+                span: sp(209),
+            },
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&each_expr),
+            HirExpr::Each { ref var, .. } if var == "item"
         ));
     }
 }

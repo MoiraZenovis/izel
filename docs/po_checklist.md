@@ -85,7 +85,7 @@ Key alignment notes:
 ## 12. Control Flow
 - [x] 12.1 `given` / `else` (Conditionals)
 - [x] 12.2 `while` runtime coverage
-- [ ] 12.2 `loop` / `each` full runtime lowering
+- [x] 12.2 `loop` / `each` full runtime lowering
 - [x] 12.3 `break`, `next` full runtime lowering
 
 ## 13. Closures & Lambdas

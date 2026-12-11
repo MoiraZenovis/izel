@@ -123,6 +123,11 @@ pub enum HirExpr {
     Loop {
         body: HirBlock,
     },
+    Each {
+        var: String,
+        iter: Box<HirExpr>,
+        body: HirBlock,
+    },
     Break,
     Next,
     Return(Option<Box<HirExpr>>),
