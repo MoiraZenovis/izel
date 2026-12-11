@@ -76,17 +76,167 @@ impl BorrowChecker {
         active_borrows
     }
 
-    fn check_all(&mut self, mir: &MirBody, active_borrows: &FxHashMap<Local, Vec<ActiveBorrow>>) {
-        let mut initialized = FxHashSet::default();
-        // Parameters are initialized at start
-        for i in 0..mir.arg_count {
-            initialized.insert(Local(i));
+    fn block_successors(mir: &MirBody, node: izel_mir::BlockId) -> Vec<izel_mir::BlockId> {
+        let mut succs: Vec<izel_mir::BlockId> = mir.blocks.neighbors(node).collect();
+        if let Some(block) = mir.blocks.node_weight(node) {
+            match &block.terminator {
+                Some(Terminator::Goto(target)) => {
+                    if !succs.contains(target) {
+                        succs.push(*target);
+                    }
+                }
+                Some(Terminator::SwitchInt(_, targets, default)) => {
+                    for (_, target) in targets {
+                        if !succs.contains(target) {
+                            succs.push(*target);
+                        }
+                    }
+                    if !succs.contains(default) {
+                        succs.push(*default);
+                    }
+                }
+                _ => {}
+            }
         }
+        succs
+    }
+
+    fn reachable_blocks(mir: &MirBody) -> Vec<izel_mir::BlockId> {
+        let mut order = Vec::new();
+        let mut visited = FxHashSet::default();
+        let mut queue = std::collections::VecDeque::new();
+        if mir.blocks.node_weight(mir.entry).is_some() {
+            visited.insert(mir.entry);
+            queue.push_back(mir.entry);
+        }
+        while let Some(node) = queue.pop_front() {
+            order.push(node);
+            for succ in Self::block_successors(mir, node) {
+                if visited.insert(succ) {
+                    queue.push_back(succ);
+                }
+            }
+        }
+        order
+    }
+
+    fn transfer_rvalue(&self, rvalue: &Rvalue, initialized: &mut FxHashSet<Local>, mir: &MirBody) {
+        match rvalue {
+            Rvalue::Use(op) => self.transfer_operand(op, initialized, mir),
+            Rvalue::Binary(_, l, r) => {
+                self.transfer_operand(l, initialized, mir);
+                self.transfer_operand(r, initialized, mir);
+            }
+            Rvalue::Unary(_, op) => self.transfer_operand(op, initialized, mir),
+            Rvalue::Ref(_, _) => {}
+        }
+    }
+
+    fn transfer_operand(&self, op: &Operand, initialized: &mut FxHashSet<Local>, mir: &MirBody) {
+        if let Operand::Move(local) = op {
+            let ty = &mir.locals[local.0].ty;
+            if !self.is_type_copyable(ty) {
+                initialized.remove(local);
+            }
+        }
+    }
+
+    fn compute_definite_init(
+        &self,
+        mir: &MirBody,
+        order: &[izel_mir::BlockId],
+    ) -> FxHashMap<izel_mir::BlockId, FxHashSet<Local>> {
+        let mut params = FxHashSet::default();
+        for i in 0..mir.arg_count {
+            params.insert(Local(i));
+        }
+
+        let mut preds: FxHashMap<izel_mir::BlockId, Vec<izel_mir::BlockId>> = FxHashMap::default();
+        for &node in order {
+            for succ in Self::block_successors(mir, node) {
+                preds.entry(succ).or_default().push(node);
+            }
+        }
+
+        let mut init_in: FxHashMap<izel_mir::BlockId, FxHashSet<Local>> = FxHashMap::default();
+        let mut init_out: FxHashMap<izel_mir::BlockId, FxHashSet<Local>> = FxHashMap::default();
+
+        if let Some(&entry) = order.first() {
+            init_in.insert(entry, params.clone());
+        }
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &node in order {
+                let new_in = if let Some(node_preds) = preds.get(&node) {
+                    let mut iter = node_preds.iter().filter_map(|p| init_out.get(p));
+                    if let Some(first) = iter.next() {
+                        let mut intersected = first.clone();
+                        for other in iter {
+                            intersected.retain(|l| other.contains(l));
+                        }
+                        if node == mir.entry {
+                            intersected.retain(|l| params.contains(l));
+                        }
+                        intersected
+                    } else if node == mir.entry {
+                        params.clone()
+                    } else {
+                        FxHashSet::default()
+                    }
+                } else if node == mir.entry {
+                    params.clone()
+                } else {
+                    FxHashSet::default()
+                };
+
+                let mut state = new_in.clone();
+                let block = &mir.blocks[node];
+                for instr in &block.instructions {
+                    match instr {
+                        Instruction::Assign(place, rvalue) => {
+                            self.transfer_rvalue(rvalue, &mut state, mir);
+                            state.insert(*place);
+                        }
+                        Instruction::Call(dest, _, args) => {
+                            for arg in args {
+                                self.transfer_operand(arg, &mut state, mir);
+                            }
+                            if let Some(p) = dest {
+                                state.insert(*p);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(Terminator::SwitchInt(op, _, _)) = &block.terminator {
+                    self.transfer_operand(op, &mut state, mir);
+                }
+
+                if init_in.get(&node) != Some(&new_in) {
+                    init_in.insert(node, new_in);
+                    changed = true;
+                }
+                if init_out.get(&node) != Some(&state) {
+                    init_out.insert(node, state);
+                    changed = true;
+                }
+            }
+        }
+
+        init_in
+    }
+
+    fn check_all(&mut self, mir: &MirBody, active_borrows: &FxHashMap<Local, Vec<ActiveBorrow>>) {
+        let order = Self::reachable_blocks(mir);
+        let init_in = self.compute_definite_init(mir, &order);
         let mut active_zones: Vec<String> = Vec::new();
         let mut zone_allocations: FxHashMap<String, FxHashSet<Local>> = FxHashMap::default();
         let mut ref_sources: FxHashMap<Local, Local> = FxHashMap::default();
 
-        for node in mir.blocks.node_indices() {
+        for node in order {
+            let mut initialized = init_in.get(&node).cloned().unwrap_or_default();
             let block = &mir.blocks[node];
 
             // Check for borrow clashes in this block (pre-instruction state)

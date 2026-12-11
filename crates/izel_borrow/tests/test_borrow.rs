@@ -537,3 +537,127 @@ fn borrow_checker_rejects_passing_zone_slice_to_tide_flow() {
         .iter()
         .any(|e| e.contains("Cannot pass zone-allocated data to background flow 'tide_spawn'")));
 }
+
+#[test]
+fn borrow_checker_allows_move_in_one_branch_and_use_in_sibling_branch() {
+    use izel_mir::{BasicBlock, ControlFlow, Terminator};
+
+    let mut mir = MirBody::new();
+    let cond = Local(0);
+    let owned = Local(1);
+    let sink_then = Local(2);
+    let sink_else = Local(3);
+
+    mir.arg_count = 1;
+    mir.locals.push(LocalData {
+        name: "cond".to_string(),
+        ty: Type::Prim(PrimType::Bool),
+    });
+    mir.locals.push(LocalData {
+        name: "owned".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(70)),
+    });
+    mir.locals.push(LocalData {
+        name: "sink_then".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(70)),
+    });
+    mir.locals.push(LocalData {
+        name: "sink_else".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(70)),
+    });
+
+    let entry = mir.entry;
+    let then_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(sink_then, Rvalue::Use(Operand::Move(owned)))],
+        terminator: Some(Terminator::Return(None)),
+    });
+    let else_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(sink_else, Rvalue::Use(Operand::Move(owned)))],
+        terminator: Some(Terminator::Return(None)),
+    });
+
+    {
+        let bb = mir.blocks.node_weight_mut(entry).unwrap();
+        bb.instructions.push(Instruction::Assign(
+            owned,
+            Rvalue::Use(Operand::Constant(Constant::Int(1))),
+        ));
+        bb.terminator = Some(Terminator::SwitchInt(
+            Operand::Copy(cond),
+            vec![(1, then_bb)],
+            else_bb,
+        ));
+    }
+    mir.blocks.add_edge(entry, then_bb, ControlFlow::Unconditional);
+    mir.blocks.add_edge(entry, else_bb, ControlFlow::Unconditional);
+
+    let mut checker = BorrowChecker::new();
+    assert!(
+        checker.check(&mir).is_ok(),
+        "sibling branches should each be able to move owned independently"
+    );
+}
+
+#[test]
+fn borrow_checker_rejects_partial_branch_initialization_at_join() {
+    use izel_mir::{BasicBlock, ControlFlow, Terminator};
+
+    let mut mir = MirBody::new();
+    let cond = Local(0);
+    let maybe_init = Local(1);
+    let out = Local(2);
+
+    mir.arg_count = 1;
+    mir.locals.push(LocalData {
+        name: "cond".to_string(),
+        ty: Type::Prim(PrimType::Bool),
+    });
+    mir.locals.push(LocalData {
+        name: "maybe_init".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+    mir.locals.push(LocalData {
+        name: "out".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+
+    let entry = mir.entry;
+    let then_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            maybe_init,
+            Rvalue::Use(Operand::Constant(Constant::Int(42))),
+        )],
+        terminator: None,
+    });
+    let else_bb = mir.blocks.add_node(BasicBlock {
+        instructions: Vec::new(),
+        terminator: None,
+    });
+    let join_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(out, Rvalue::Use(Operand::Copy(maybe_init)))],
+        terminator: Some(Terminator::Return(Some(Operand::Copy(out)))),
+    });
+
+    {
+        let bb = mir.blocks.node_weight_mut(entry).unwrap();
+        bb.terminator = Some(Terminator::SwitchInt(
+            Operand::Copy(cond),
+            vec![(1, then_bb)],
+            else_bb,
+        ));
+    }
+    mir.blocks.node_weight_mut(then_bb).unwrap().terminator = Some(Terminator::Goto(join_bb));
+    mir.blocks.node_weight_mut(else_bb).unwrap().terminator = Some(Terminator::Goto(join_bb));
+    mir.blocks.add_edge(entry, then_bb, ControlFlow::Unconditional);
+    mir.blocks.add_edge(entry, else_bb, ControlFlow::Unconditional);
+    mir.blocks.add_edge(then_bb, join_bb, ControlFlow::Unconditional);
+    mir.blocks.add_edge(else_bb, join_bb, ControlFlow::Unconditional);
+
+    let mut checker = BorrowChecker::new();
+    let errors = checker
+        .check(&mir)
+        .expect_err("use at join when only one branch initializes should fail");
+    assert!(errors
+        .iter()
+        .any(|e| e.contains("Use of uninitialized or moved variable: maybe_init")));
+}
