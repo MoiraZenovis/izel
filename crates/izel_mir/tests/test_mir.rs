@@ -605,3 +605,16 @@ fn const_fold_covers_all_integer_binary_ops_and_licm_without_preheader() {
         )
     ));
 }
+
+#[test]
+fn dce_and_licm_cover_missing_terminator_and_forward_edge() {
+    let mut body = MirBody::new();
+    let bb1 = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+    body.blocks
+        .add_edge(body.entry, bb1, ControlFlow::Unconditional);
+    izel_mir::optim::Dce::run(&mut body);
+    izel_mir::optim::Licm::run(&mut body);
+}

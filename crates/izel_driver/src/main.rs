@@ -38,8 +38,7 @@ fn main() -> Result<()> {
             }
             izel_session::Command::Deps { manifest_path } => {
                 let toml_str = std::fs::read_to_string(manifest_path)?;
-                let manifest =
-                    izel_pm::parse_manifest(&toml_str).map_err(|e| anyhow::anyhow!(e))?;
+                let manifest = izel_pm::parse_manifest(&toml_str).map_err(anyhow::Error::msg)?;
                 println!(
                     "Loaded manifest for package: {} v{}",
                     manifest.package.name, manifest.package.version
@@ -48,7 +47,7 @@ fn main() -> Result<()> {
                     &manifest.dependencies,
                     &manifest.registry,
                 )
-                .map_err(|e| anyhow::anyhow!(e))?;
+                .map_err(anyhow::Error::msg)?;
                 return Ok(());
             }
         }
@@ -274,6 +273,14 @@ mod tests {
     use izel_lexer::{Token, TokenKind};
     use izel_parser::cst::{NodeKind, SyntaxElement, SyntaxNode};
     use izel_span::Span;
+
+    #[test]
+    fn emit_output_prints_plain_content_when_no_banner_or_output() {
+        use super::*;
+        let opts = SessionOptions::parse_from(["izelc"]);
+        let session = Session::new(opts);
+        emit_output(&session, "plain", None).unwrap();
+    }
 
     #[test]
     fn print_cst_handles_node_and_token_variants() {

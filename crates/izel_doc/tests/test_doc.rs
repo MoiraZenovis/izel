@@ -237,3 +237,21 @@ fn generate_documents_shape_fields_scrolls_weaves_duals_and_wards() {
     assert!(docs.contains("## Ward: net"));
     assert!(docs.contains("## Forge: send"));
 }
+
+#[test]
+fn generate_ignores_non_doc_attributes_on_shape() {
+    let mut generator = DocGenerator::new();
+    let module = ast::Module {
+        items: vec![ast::Item::Shape(ast::Shape {
+            name: "Tagged".to_string(),
+            visibility: ast::Visibility::Open,
+            generic_params: vec![],
+            fields: vec![],
+            attributes: vec![attr("derive", vec![])],
+            invariants: vec![],
+            span: dummy_span(),
+        })],
+    };
+    let docs = generator.generate(&module);
+    assert!(docs.contains("## Shape: Tagged"));
+}

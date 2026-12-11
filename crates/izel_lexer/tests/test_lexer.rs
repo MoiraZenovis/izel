@@ -210,3 +210,14 @@ fn lexes_remaining_keywords_and_escaped_char_literal() {
         ]
     );
 }
+
+#[test]
+fn lexes_escaped_and_unterminated_byte_literals() {
+    assert_eq!(
+        lex_kinds("b'\\n' b'a"),
+        vec![
+            TokenKind::Byte { terminated: true },
+            TokenKind::Byte { terminated: false },
+        ]
+    );
+}

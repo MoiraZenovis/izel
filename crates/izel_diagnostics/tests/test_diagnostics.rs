@@ -28,3 +28,11 @@ fn label_helpers_map_span_to_file_and_range() {
     assert_eq!(secondary.style, LabelStyle::Secondary);
     assert_eq!(secondary.message, "secondary message");
 }
+
+#[test]
+fn emit_handles_missing_source_id_gracefully() {
+    let map = izel_span::SourceMap::default();
+    let span = Span::new(BytePos(0), BytePos(1), SourceId(9999));
+    let diag = error("missing").with_labels(vec![primary_label(span, "here")]);
+    izel_diagnostics::emit(&map, &diag);
+}
