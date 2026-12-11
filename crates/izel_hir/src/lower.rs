@@ -288,6 +288,21 @@ impl<'a> HirLowerer<'a> {
             ),
             ast::Expr::Member(inner, name, span) => {
                 let def_id = self.get_def_id(*span);
+                let mut inner_hir = self.lower_expr(inner);
+                if let HirExpr::Ident(_, _, ty, _) = &inner_hir {
+                    if !matches!(ty, Type::Pointer(..)) {
+                        let inner_ty = ty.clone();
+                        inner_hir = HirExpr::Unary(
+                            ast::UnaryOp::Ref(false),
+                            Box::new(inner_hir),
+                            Type::Pointer(
+                                Box::new(inner_ty),
+                                false,
+                                izel_typeck::type_system::Lifetime::Anonymous(0),
+                            ),
+                        );
+                    }
+                }
                 HirExpr::Call(
                     Box::new(HirExpr::Ident(
                         name.clone(),
@@ -295,7 +310,7 @@ impl<'a> HirLowerer<'a> {
                         self.get_type(def_id),
                         *span,
                     )),
-                    vec![self.lower_expr(inner)],
+                    vec![inner_hir],
                     vec![],
                     Type::Error, // Member access return type handled by typeck later or can be looked up
                 )
@@ -977,5 +992,39 @@ mod tests {
             Box::new(ast::Expr::Literal(ast::Literal::Int(0))),
         ));
         assert!(matches!(idx_hir, HirExpr::Call(_, _, _, _)));
+
+        let ptr_span = sp(900);
+        lowerer
+            .resolver
+            .def_ids
+            .write()
+            .unwrap()
+            .insert(ptr_span, DefId(88));
+        let mut ptr_def_types = rustc_hash::FxHashMap::default();
+        ptr_def_types.insert(
+            DefId(88),
+            Type::Pointer(
+                Box::new(Type::Prim(izel_typeck::type_system::PrimType::I32)),
+                false,
+                izel_typeck::type_system::Lifetime::Static,
+            ),
+        );
+        let ptr_lowerer = HirLowerer::new(lowerer.resolver, &ptr_def_types);
+        let ptr_member = ptr_lowerer.lower_expr(&ast::Expr::Member(
+            Box::new(ast::Expr::Ident("ptr".to_string(), ptr_span)),
+            "x".to_string(),
+            Span::dummy(),
+        ));
+        assert!(matches!(
+            ptr_member,
+            HirExpr::Call(_, ref args, _, _) if matches!(args.as_slice(), [HirExpr::Ident(..)])
+        ));
+
+        let lit_member = ptr_lowerer.lower_expr(&ast::Expr::Member(
+            Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            "x".to_string(),
+            Span::dummy(),
+        ));
+        assert!(matches!(lit_member, HirExpr::Call(..)));
     }
 }
