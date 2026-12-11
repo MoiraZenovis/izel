@@ -555,15 +555,34 @@ fn cli_bench_with_filter_and_error_paths_cover_remaining_pm_branches() {
     fs::write(root.join("src/main.iz"), "forge main() -> i32 { 0 }\n").unwrap();
     fs::write(root.join("target/doc/index.html"), "<html></html>").unwrap();
 
-    // 1. bench with filter
+    // 1. bench without filter and bench with filter
+    let bench_all = run_izel_pm_in(&["bench"], &root);
+    assert!(bench_all.status.success());
     let bench_out = run_izel_pm_in(&["bench", "my_bench"], &root);
     assert!(bench_out.status.success());
 
-    // 2. doc --open when browser binary is missing in PATH
+    // 2. doc --open when browser binary is missing in PATH (cargo/izelc present, xdg-open absent)
+    let mock_bin = root.join("mock_bin_no_browser");
+    fs::create_dir_all(&mock_bin).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for tool in ["cargo", "izelc"] {
+            let p = mock_bin.join(tool);
+            fs::write(
+                &p,
+                "#!/bin/sh
+exit 0
+",
+            )
+            .unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
     let doc_out = std::process::Command::new(env!("CARGO_BIN_EXE_izel"))
         .args(["doc", "--open"])
         .current_dir(&root)
-        .env("PATH", "")
+        .env("PATH", &mock_bin)
         .env_remove("IZEL_PM_DRY_RUN")
         .output()
         .unwrap();

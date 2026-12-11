@@ -1387,6 +1387,13 @@ mod tests {
                 fake_izelc.to_string_lossy().to_string()
             ]
         );
+        let none_cands = super::discover_izelc_candidates_with(None, None);
+        assert_eq!(none_cands, vec!["izelc".to_string()]);
+        let some_cands = super::discover_izelc_candidates_with(Some("/opt/izelc"), None);
+        assert_eq!(
+            some_cands,
+            vec!["/opt/izelc".to_string(), "izelc".to_string()]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
