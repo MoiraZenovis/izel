@@ -99,13 +99,13 @@ Validation note:
     - [ ] Pass a zone-allocated slice to a `tide` background flow (must fail if flow outlives zone).
 
 ### 3.4 Cascade Error Chains
-- [ ] **Propagation Depth**: Verify a 10-level deep `!` propagation produces a 10-node context chain.
-- [ ] **Message Overrides**: Ensure `result! or "custom"` correctly replaces the default context at that level.
+- [x] **Propagation Depth**: Verify a 10-level deep `!` propagation produces a 10-node context chain.
+- [x] **Message Overrides**: Ensure `result! or "custom"` correctly replaces the default context at that level.
 
 ### 3.5 Duality Check
-- [ ] **Round-trip Accuracy**:
-    - [ ] `JsonValue` -> `Shape` -> `JsonValue` comparison.
-    - [ ] Large/Nested `dual shape` structures (e.g., AST nodes).
+- [x] **Round-trip Accuracy**:
+    - [x] `JsonValue` -> `Shape` -> `JsonValue` comparison.
+    - [x] Large/Nested `dual shape` structures (e.g., AST nodes).
 
 ---
 

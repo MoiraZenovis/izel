@@ -4602,4 +4602,63 @@ mod tests {
         let (_, token_arg_args) = lowerer.lower_macro_call(&macro_call_with_token_arg);
         assert_eq!(token_arg_args.len(), 1);
     }
+
+    #[test]
+    fn lower_cascade_10_level_chain_and_custom_message_override() {
+        let tok = |kind: TokenKind, text: &str| {
+            SyntaxElement::Token(izel_lexer::Token::new(kind, Span::dummy(), text.to_string()))
+        };
+        let node = |kind: NodeKind, children: Vec<SyntaxElement>| {
+            SyntaxElement::Node(SyntaxNode::new(kind, children))
+        };
+
+        // Build a 10-level deep `!` cascade chain in CST and verify all 10 levels lower.
+        let mut current = node(NodeKind::Ident, vec![tok(TokenKind::Ident, "leaf")]);
+        for _ in 0..10 {
+            current = node(
+                NodeKind::CascadeExpr,
+                vec![current, tok(TokenKind::Bang, "!")],
+            );
+        }
+        let lowerer = AstLowerer::new("leaf!!!!!!!!!!");
+        let lowered_chain = match current {
+            SyntaxElement::Node(ref n) => lowerer.lower_expr(n),
+            _ => unreachable!(),
+        };
+
+        let mut depth = 0;
+        let mut cursor = &lowered_chain;
+        while let ast::Expr::Cascade { expr, context } = cursor {
+            assert!(context.is_none());
+            depth += 1;
+            cursor = expr;
+        }
+        assert_eq!(depth, 10);
+
+        // Verify `result! or "custom"` overrides the cascade context at that level.
+        let override_cst = SyntaxNode::new(
+            NodeKind::CascadeExpr,
+            vec![
+                node(NodeKind::Ident, vec![tok(TokenKind::Ident, "result")]),
+                tok(TokenKind::Bang, "!"),
+                tok(TokenKind::Or, "or"),
+                node(
+                    NodeKind::Literal,
+                    vec![tok(TokenKind::StrLit, "\"custom\"")],
+                ),
+            ],
+        );
+        let override_expr = lowerer.lower_expr(&override_cst);
+        match override_expr {
+            ast::Expr::Cascade { expr, context } => {
+                assert!(matches!(*expr, ast::Expr::Ident(ref name, _) if name == "result"));
+                let ctx = context.expect("or override should populate context");
+                assert!(matches!(
+                    *ctx,
+                    ast::Expr::Literal(ast::Literal::Str(ref msg)) if msg == "custom"
+                ));
+            }
+            _ => panic!("expected Cascade expr"),
+        }
+    }
 }
