@@ -175,10 +175,7 @@ impl Resolver {
         let prev_base = self.base_path.clone();
 
         self.current_scope = new_mod_scope.clone();
-        self.base_path = Some(match file_path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-            _ => base.clone(),
-        });
+        self.base_path = file_path.parent().map(|parent| parent.to_path_buf());
 
         self.resolve_source_file(&cst, &source);
 
@@ -285,20 +282,21 @@ impl Resolver {
                     if found_let_or_tilde && !defined_name && t.kind == TokenKind::Ident =>
                 {
                     if let Some(name) = self.span_text(source, t.span) {
-                        if saw_tilde {
-                            if let Some(existing) = self.current_scope.resolve(name) {
-                                self.def_ids
-                                    .write()
-                                    .unwrap()
-                                    .insert(t.span, existing.def_id);
-                                defined_name = true;
-                                continue;
-                            }
+                        let existing = if saw_tilde {
+                            self.current_scope.resolve(name)
+                        } else {
+                            None
+                        };
+                        if let Some(existing) = existing {
+                            self.def_ids
+                                .write()
+                                .unwrap()
+                                .insert(t.span, existing.def_id);
+                        } else {
+                            let id = self.next_id();
+                            self.current_scope.define(name.to_string(), t.span, id);
+                            self.def_ids.write().unwrap().insert(t.span, id);
                         }
-
-                        let id = self.next_id();
-                        self.current_scope.define(name.to_string(), t.span, id);
-                        self.def_ids.write().unwrap().insert(t.span, id);
                         defined_name = true;
                         // Continue to resolve the rest of the statement (e.g., the RHS)
                     }
