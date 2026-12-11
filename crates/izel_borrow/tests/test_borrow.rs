@@ -725,3 +725,44 @@ fn borrow_checker_resets_errors_between_functions() {
     assert!(checker.check(&bad_mir).is_err());
     assert!(checker.check(&good_mir).is_ok());
 }
+
+#[test]
+fn borrow_checker_covers_unary_rvalue_and_entry_loop_paths() {
+    use izel_mir::{BasicBlock, UnOp};
+    let mut mir = MirBody::new();
+    mir.arg_count = 1;
+    let p = Local(0);
+    let neg_p = Local(1);
+    mir.locals.push(LocalData {
+        name: "p".to_string(),
+        ty: Type::Prim(izel_typeck::type_system::PrimType::I32),
+    });
+    mir.locals.push(LocalData {
+        name: "neg_p".to_string(),
+        ty: Type::Prim(izel_typeck::type_system::PrimType::I32),
+    });
+
+    let exit = mir.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: Some(Terminator::Return(Some(Operand::Copy(neg_p)))),
+    });
+    let loop_blk = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            neg_p,
+            Rvalue::Unary(UnOp::Neg, Operand::Copy(p)),
+        )],
+        terminator: Some(Terminator::Goto(mir.entry)),
+    });
+    // Loop back to mir.entry so mir.entry has a predecessor in definite-init join.
+    mir.blocks[mir.entry].terminator = Some(Terminator::SwitchInt(
+        Operand::Copy(p),
+        vec![(1, loop_blk)],
+        exit,
+    ));
+
+    let mut checker = BorrowChecker::new();
+    assert!(
+        checker.check(&mir).is_ok(),
+        "expected unary and entry-loop MIR to pass borrow check"
+    );
+}

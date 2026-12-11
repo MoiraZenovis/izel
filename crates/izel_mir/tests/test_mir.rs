@@ -494,6 +494,16 @@ fn const_fold_evaluates_integer_and_boolean_constants() {
         Rvalue::Unary(UnOp::Not, Operand::Constant(Constant::Bool(false))),
     ));
 
+    body.blocks[body.entry]
+        .instructions
+        .push(Instruction::Assign(
+            Local(0),
+            Rvalue::Binary(
+                BinOp::Div,
+                Operand::Constant(Constant::Int(6)),
+                Operand::Constant(Constant::Int(0)),
+            ),
+        ));
     ConstFold::run(&mut body);
 
     let instrs = &body.blocks[entry].instructions;
@@ -514,6 +524,84 @@ fn const_fold_evaluates_integer_and_boolean_constants() {
         Instruction::Assign(
             Local(3),
             Rvalue::Use(Operand::Constant(Constant::Bool(true)))
+        )
+    ));
+}
+
+#[test]
+fn const_fold_covers_all_integer_binary_ops_and_licm_without_preheader() {
+    let mut body = MirBody::new();
+    let ops = [
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Eq,
+        BinOp::Ne,
+        BinOp::Lt,
+        BinOp::Le,
+        BinOp::Gt,
+        BinOp::Ge,
+    ];
+    for (idx, op) in ops.into_iter().enumerate() {
+        body.locals.push(LocalData {
+            name: format!("t{}", idx),
+            ty: Type::Prim(PrimType::I32),
+        });
+        body.blocks[body.entry]
+            .instructions
+            .push(Instruction::Assign(
+                Local(idx),
+                Rvalue::Binary(
+                    op,
+                    Operand::Constant(Constant::Int(6)),
+                    Operand::Constant(Constant::Int(3)),
+                ),
+            ));
+    }
+
+    // Loop directly on entry block (no preheader) so LICM exercises `preheader = None`.
+    let loop_body = body.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            Local(0),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Constant(Constant::Int(1)),
+                Operand::Constant(Constant::Int(2)),
+            ),
+        )],
+        terminator: Some(Terminator::Goto(body.entry)),
+    });
+    body.blocks
+        .add_edge(body.entry, loop_body, ControlFlow::Unconditional);
+    body.blocks
+        .add_edge(loop_body, body.entry, ControlFlow::Unconditional);
+    body.blocks[body.entry].terminator = Some(Terminator::Goto(loop_body));
+
+    body.blocks[body.entry]
+        .instructions
+        .push(Instruction::Assign(
+            Local(0),
+            Rvalue::Binary(
+                BinOp::Div,
+                Operand::Constant(Constant::Int(6)),
+                Operand::Constant(Constant::Int(0)),
+            ),
+        ));
+    ConstFold::run(&mut body);
+    Licm::run(&mut body);
+
+    assert!(matches!(
+        body.blocks[body.entry].instructions[0],
+        Instruction::Assign(Local(0), Rvalue::Use(Operand::Constant(Constant::Int(3))))
+    ));
+    assert!(matches!(
+        body.blocks[body.entry].instructions[1],
+        Instruction::Assign(Local(1), Rvalue::Use(Operand::Constant(Constant::Int(18))))
+    ));
+    assert!(matches!(
+        body.blocks[body.entry].instructions[2],
+        Instruction::Assign(
+            Local(2),
+            Rvalue::Use(Operand::Constant(Constant::Bool(false)))
         )
     ));
 }
