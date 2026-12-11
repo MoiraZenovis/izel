@@ -1547,7 +1547,35 @@ impl TypeChecker {
                     var_ty = et;
                 }
                 if let Some(init_expr) = init {
-                    let it = self.infer_expr(init_expr);
+                    let mut it = self.infer_expr(init_expr);
+                    let expected_pruned = self.prune(&var_ty);
+                    match init_expr {
+                        ast::Expr::Literal(ast::Literal::Int(_)) => {
+                            if let Type::Prim(p) = expected_pruned {
+                                if Self::is_integer_prim(p) {
+                                    it = Type::Prim(p);
+                                }
+                            }
+                        }
+                        ast::Expr::Raw(inner)
+                            if matches!(
+                                inner.as_ref(),
+                                ast::Expr::Literal(ast::Literal::Int(_))
+                            ) =>
+                        {
+                            let inner_expected = match expected_pruned {
+                                Type::Witness(w) | Type::BuiltinWitness(_, w) => self.prune(&w),
+                                other => other,
+                            };
+                            match inner_expected {
+                                Type::Prim(p) if Self::is_integer_prim(p) => {
+                                    it = Type::Witness(Box::new(Type::Prim(p)));
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
                     if !self.unify(&var_ty, &it) {
                         self.diagnostics
                             .push(izel_diagnostics::Diagnostic::error().with_message(format!(
@@ -8128,6 +8156,56 @@ mod tests {
             .diagnostics
             .iter()
             .any(|d| d.message.contains("Type mismatch in assignment")));
+        // Let initializer integer literal coercion (direct & raw witness)
+        let let_u64 = ast::Stmt::Let {
+            pat: ast::Pattern::Ident("idx_u64".to_string(), false, span),
+            ty: Some(ast::Type::Prim("usize".to_string())),
+            init: Some(ast::Expr::Literal(ast::Literal::Int(3))),
+            span,
+        };
+        let _ = tc.check_stmt(&let_u64);
+        assert_eq!(tc.resolve_name("idx_u64"), Some(Type::Prim(PrimType::U64)));
+
+        let let_raw_u64 = ast::Stmt::Let {
+            pat: ast::Pattern::Ident("idx_inbounds".to_string(), false, span),
+            ty: Some(ast::Type::Path(
+                vec!["InBounds".to_string()],
+                vec![ast::GenericArg::Type(ast::Type::Prim("usize".to_string()))],
+            )),
+            init: Some(ast::Expr::Raw(Box::new(ast::Expr::Literal(
+                ast::Literal::Int(3),
+            )))),
+            span,
+        };
+        let _ = tc.check_stmt(&let_raw_u64);
+        let let_raw_prim_u64 = ast::Stmt::Let {
+            pat: ast::Pattern::Ident("raw_u64".to_string(), false, span),
+            ty: Some(ast::Type::Prim("u64".to_string())),
+            init: Some(ast::Expr::Raw(Box::new(ast::Expr::Literal(
+                ast::Literal::Int(3),
+            )))),
+            span,
+        };
+        let _ = tc.check_stmt(&let_raw_prim_u64);
+        assert_eq!(tc.resolve_name("raw_u64"), Some(Type::Prim(PrimType::U64)));
+
+        let let_raw_str_mismatch = ast::Stmt::Let {
+            pat: ast::Pattern::Ident("raw_str".to_string(), false, span),
+            ty: Some(ast::Type::Prim("str".to_string())),
+            init: Some(ast::Expr::Raw(Box::new(ast::Expr::Literal(
+                ast::Literal::Int(3),
+            )))),
+            span,
+        };
+        let _ = tc.check_stmt(&let_raw_str_mismatch);
+        assert_eq!(
+            tc.resolve_name("idx_inbounds"),
+            Some(Type::BuiltinWitness(
+                BuiltinWitness::InBounds,
+                Box::new(Type::Prim(PrimType::U64))
+            ))
+        );
+
         tc.pop_scope();
     }
 }
