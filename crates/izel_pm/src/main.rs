@@ -344,7 +344,7 @@ fn create_project(name: &str, kind: NewProjectKind) -> io::Result<()> {
             fs::create_dir_all(&src)?;
             let main_path = src.join("main.iz");
             if !main_path.exists() {
-                fs::write(&main_path, "forge main() -> i32 {\n    42\n}\n")?;
+                fs::write(&main_path, "forge main() -> i32 {\n    give 0;\n}\n")?;
             }
         }
         NewProjectKind::Lib => {
@@ -1398,7 +1398,7 @@ mod tests {
         assert!(manifest_src.contains("[package]"));
         assert!(manifest_src.contains("[dependencies]"));
         assert!(main_src.contains("forge main() -> i32"));
-        assert!(main_src.contains("42"));
+        assert!(main_src.contains("give 0;"));
 
         let _ = fs::remove_dir_all(&root);
     }

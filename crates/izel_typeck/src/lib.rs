@@ -2527,15 +2527,15 @@ impl TypeChecker {
                 Type::Error
             }
             ast::Expr::Cascade { expr, context } => {
-                let _inner_ty = self.infer_expr(expr);
-                let ok_ty = self.new_var();
-
+                let inferred = self.infer_expr(expr);
+                let inner_ty = self.prune(&inferred);
                 if let Some(ctx) = context {
-                    let ctx_ty = self.infer_expr(ctx);
-                    self.unify(&ctx_ty, &ok_ty);
+                    let _ = self.infer_expr(ctx);
                 }
-
-                ok_ty
+                match inner_ty {
+                    Type::Cascade(ok_ty) | Type::Optional(ok_ty) => *ok_ty,
+                    other => other,
+                }
             }
             ast::Expr::Seek {
                 body,
@@ -8087,6 +8087,19 @@ mod tests {
         ));
         assert_eq!(res_no_eff, Type::Prim(PrimType::Void));
         let _ = tc.infer_expr(&ast::Expr::Path(vec!["missing_local".to_string()], vec![]));
+        tc.push_scope();
+        tc.bind_pattern(
+            &ast::Pattern::Ident("casc_val".to_string(), false, span),
+            &Type::Cascade(Box::new(Type::Prim(PrimType::I32))),
+        );
+        let casc_unwrapped = tc.infer_expr(&ast::Expr::Cascade {
+            expr: Box::new(ast::Expr::Ident("casc_val".to_string(), span)),
+            context: Some(Box::new(ast::Expr::Literal(ast::Literal::Str(
+                "ctx".to_string(),
+            )))),
+        });
+        assert_eq!(casc_unwrapped, Type::Prim(PrimType::I32));
+        tc.pop_scope();
         let _ = tc.infer_expr(&ast::Expr::Cascade {
             expr: Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
             context: None,
