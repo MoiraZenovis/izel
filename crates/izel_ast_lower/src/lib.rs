@@ -1190,8 +1190,8 @@ impl<'a> Lowerer<'a> {
                     }
                 }
 
-                for i in 1..node.children.len() {
-                    if let SyntaxElement::Node(n) = &node.children[i] {
+                for child in node.children.iter().skip(1) {
+                    if let SyntaxElement::Node(n) = child {
                         if n.kind == NodeKind::Arg {
                             args.push(self.lower_arg(n));
                         } else if n.kind != NodeKind::GenericArgs {
