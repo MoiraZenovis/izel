@@ -232,15 +232,14 @@ impl Licm {
             let mut loop_nodes = HashSet::new();
             loop_nodes.insert(header);
             let mut work = vec![tail];
+            loop_nodes.insert(tail);
             while let Some(node) = work.pop() {
-                if loop_nodes.insert(node) {
-                    for pred in body
-                        .blocks
-                        .neighbors_directed(node, petgraph::Direction::Incoming)
-                    {
-                        if pred != header && pred.index() >= header.index() {
-                            work.push(pred);
-                        }
+                for pred in body
+                    .blocks
+                    .neighbors_directed(node, petgraph::Direction::Incoming)
+                {
+                    if pred != header && pred.index() >= header.index() && loop_nodes.insert(pred) {
+                        work.push(pred);
                     }
                 }
             }

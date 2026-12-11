@@ -512,3 +512,90 @@ fn cover_inline_empty_dst_and_void_call_and_tco_non_self() {
     assert!(Inline::run_module(&mut mods));
     assert!(!Tco::run_for_name(&mut mods[1].1, "caller"));
 }
+
+#[test]
+fn licm_covers_multi_block_loop_and_non_assign_instrs() {
+    let mut body = MirBody::new();
+    body.locals.push(int_local("r"));
+    body.locals.push(int_local("inv"));
+    let pre = body.entry;
+    let header = body.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            Local(1),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Constant(Constant::Int(1)),
+                Operand::Constant(Constant::Int(2)),
+            ),
+        )],
+        terminator: None,
+    });
+    let latch = body.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Call(None, "tick".into(), vec![])],
+        terminator: Some(Terminator::Goto(header)),
+    });
+    body.blocks[pre].terminator = Some(Terminator::Goto(header));
+    body.blocks[header].terminator = Some(Terminator::Goto(latch));
+    body.blocks
+        .add_edge(pre, header, ControlFlow::Unconditional);
+    body.blocks
+        .add_edge(header, latch, ControlFlow::Unconditional);
+    body.blocks
+        .add_edge(latch, header, ControlFlow::Unconditional);
+
+    assert!(Licm::run_changed(&mut body));
+}
+
+#[test]
+fn licm_4_block_loop_and_gvn_bool_constant() {
+    let mut body = MirBody::new();
+    body.locals.push(int_local("r"));
+    body.locals.push(int_local("inv"));
+    let pre = body.entry;
+    let header = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+    let mid = body.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            Local(1),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Constant(Constant::Int(1)),
+                Operand::Constant(Constant::Int(2)),
+            ),
+        )],
+        terminator: None,
+    });
+    let latch = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: Some(Terminator::Goto(header)),
+    });
+    body.blocks[pre].terminator = Some(Terminator::Goto(header));
+    body.blocks[header].terminator = Some(Terminator::Goto(mid));
+    body.blocks[mid].terminator = Some(Terminator::Goto(latch));
+    body.blocks
+        .add_edge(pre, header, ControlFlow::Unconditional);
+    body.blocks
+        .add_edge(header, mid, ControlFlow::Unconditional);
+    body.blocks.add_edge(mid, latch, ControlFlow::Unconditional);
+    body.blocks
+        .add_edge(latch, header, ControlFlow::Unconditional);
+    assert!(Licm::run_changed(&mut body));
+
+    let mut gvn_b = MirBody::new();
+    gvn_b.locals.push(int_local("a"));
+    gvn_b.locals.push(int_local("b"));
+    let ge = gvn_b.entry;
+    gvn_b.blocks[ge].instructions = vec![
+        Instruction::Assign(
+            Local(0),
+            Rvalue::Unary(UnOp::Not, Operand::Constant(Constant::Bool(true))),
+        ),
+        Instruction::Assign(
+            Local(1),
+            Rvalue::Unary(UnOp::Not, Operand::Constant(Constant::Bool(true))),
+        ),
+    ];
+    assert!(Gvn::run_changed(&mut gvn_b));
+}
