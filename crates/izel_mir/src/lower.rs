@@ -1528,5 +1528,10 @@ mod tests {
             Type::Prim(PrimType::I32),
         ))));
         let _ = lowerer.lower_expr(&tco_short);
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Nil)),
+            Type::Prim(PrimType::Void)
+        );
+        assert_eq!(lowerer.infer_expr_type(&HirExpr::Break), Type::Error);
     }
 }
