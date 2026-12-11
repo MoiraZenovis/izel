@@ -370,3 +370,85 @@ fn licm_hoists_loop_invariant_assignments_to_preheader() {
         .iter()
         .any(|i| matches!(i, Instruction::Assign(Local(2), _))));
 }
+
+#[test]
+fn tco_rewrites_recursive_self_tail_call_to_header_loop() {
+    use izel_hir::{HirBlock, HirExpr, HirForge, HirParam, HirStmt};
+    use izel_mir::lower::MirLowerer;
+    use izel_resolve::DefId;
+    use izel_span::Span;
+
+    let span = Span::dummy();
+    let i32_ty = Type::Prim(PrimType::I32);
+    let n_def = DefId(100);
+    let acc_def = DefId(101);
+
+    let forge = HirForge {
+        name: "countdown".to_string(),
+        name_span: span,
+        def_id: DefId(1),
+        params: vec![
+            HirParam {
+                name: "n".to_string(),
+                def_id: n_def,
+                ty: i32_ty.clone(),
+                default_value: None,
+                is_variadic: false,
+                span,
+            },
+            HirParam {
+                name: "acc".to_string(),
+                def_id: acc_def,
+                ty: i32_ty.clone(),
+                default_value: None,
+                is_variadic: false,
+                span,
+            },
+        ],
+        ret_type: i32_ty.clone(),
+        attributes: vec![],
+        body: Some(HirBlock {
+            stmts: vec![HirStmt::Expr(HirExpr::Return(Some(Box::new(
+                HirExpr::Call(
+                    Box::new(HirExpr::Ident(
+                        "countdown".to_string(),
+                        DefId(1),
+                        i32_ty.clone(),
+                        span,
+                    )),
+                    vec![
+                        HirExpr::Ident("n".to_string(), n_def, i32_ty.clone(), span),
+                        HirExpr::Ident("acc".to_string(), acc_def, i32_ty, span),
+                    ],
+                    vec![],
+                    Type::Prim(PrimType::I32),
+                ),
+            ))))],
+            expr: None,
+            span,
+        }),
+        requires: vec![],
+        ensures: vec![],
+        span,
+    };
+
+    let mut lowerer = MirLowerer::new();
+    let mir = lowerer.lower_forge(&forge);
+
+    // Self-tail-call must be rewritten to Goto(entry) with zero Call instructions (O(1) stack).
+    let mut has_goto_entry = false;
+    let mut has_recursive_call = false;
+    for node in mir.blocks.node_indices() {
+        for instr in &mir.blocks[node].instructions {
+            if matches!(instr, Instruction::Call(_, name, _) if name == "countdown") {
+                has_recursive_call = true;
+            }
+        }
+        if matches!(mir.blocks[node].terminator, Some(Terminator::Goto(target)) if target == mir.entry)
+        {
+            has_goto_entry = true;
+        }
+    }
+    assert!(has_goto_entry, "tail call should jump back to entry header");
+    assert!(!has_recursive_call, "tail call should not emit a stack call");
+}

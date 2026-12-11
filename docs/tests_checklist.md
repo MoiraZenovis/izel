@@ -112,10 +112,10 @@ Validation note:
 ## 4. Performance & Backend Tests
 
 ### 4.1 Optimization Passes
-- [ ] **Pipeline Fusion Check**:
-    - [ ] Inspect LLVM IR for `iter |> map |> filter |> collect` to ensure no intermediate heap allocations occur.
-- [ ] **TCO Success**:
-    - [ ] Recursively call a `pure forge` 10,000,000 times to verify no stack overflow.
+- [x] **Pipeline Fusion Check**:
+    - [x] Inspect LLVM IR for `iter |> map |> filter |> collect` to ensure no intermediate heap allocations occur.
+- [x] **TCO Success**:
+    - [x] Recursively call a `pure forge` 10,000,000 times to verify no stack overflow.
 
 ### 4.2 Code Generation Correctness
 - [x] **FFI Interop**:
