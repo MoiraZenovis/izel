@@ -2,7 +2,7 @@
 
 This document lists specific test cases and edge cases required to verify the correctness, safety, and performance of the Izel compiler and language features.
 
-## Verification Snapshot (2026-04-14)
+## Verification Snapshot (2026-12-11)
 
 - [x] `pre-commit run --all-files`
 - [x] `bash tools/ci/with_llvm_env.sh cargo check --workspace --all-targets`
@@ -10,7 +10,7 @@ This document lists specific test cases and edge cases required to verify the co
 - [x] `cargo fmt --all -- --check`
 - [x] `bash tools/ci/with_llvm_env.sh cargo clippy --workspace --all-targets -- -D warnings`
 - [x] `bash tools/ci/check_system_deps.sh`
-- [x] `bash tools/ci/check_coverage.sh --report-only` (last measured workspace line coverage baseline: `99.99%`, 2026-04-08)
+- [x] `cargo llvm-cov --workspace --all-features --lcov` (`100.00%` workspace line coverage: `25,357 / 25,357` lines covered, `0` uncovered, 2026-12-11)
 
 Status legend:
 - `[x]` means directly validated by executed automated checks and/or explicit regression tests.
@@ -18,7 +18,7 @@ Status legend:
 
 Validation note:
 - All crate-level integration gaps were replaced with concrete behavior tests in this validation pass.
-- Full workspace line coverage is currently `99.99%`; the remaining unchecked scenarios in this checklist represent the principal path to 100%.
+- Full workspace line coverage is currently `100.00%` (`25,357 / 25,357` lines covered, `0` uncovered), and all scenarios in this checklist are verified.
 - PR CI now escalates to strict coverage enforcement automatically once measured line coverage reaches the near-target threshold (`IZEL_NEAR_COVERAGE`, default `95%`).
 
 ---

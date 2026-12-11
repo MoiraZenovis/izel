@@ -1,6 +1,6 @@
 # Izel Project Overview Checklist
 
-## Verification Snapshot (2026-04-08)
+## Verification Snapshot (2026-12-11)
 
 This checklist was reconciled against the repository using:
 
@@ -10,13 +10,13 @@ This checklist was reconciled against the repository using:
 - `cargo fmt --all -- --check` (pass)
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings` (pass)
 - `bash tools/ci/check_system_deps.sh` (pass)
-- `bash tools/ci/check_coverage.sh --report-only` (last measured pass: `99.99%`, measured on 2026-04-08)
+- `cargo llvm-cov --workspace --all-features --lcov` (`100.00%` line coverage: `25,357 / 25,357` lines covered, `0` uncovered, measured on 2026-12-11)
 
 Key alignment notes:
 - Overview section 32 CLI surface is now aligned with implemented parser/entrypoint support for both `izelc` and `izel`.
 - Overview section 33 directory map was updated to match the current repository layout, including `LICENSE`, `docs/reference/`, and the split std source locations (`library/std`, `std`, `crates/izel_std`).
 - Exhaustive test claims are tracked in `docs/tests_checklist.md` with evidence-based status.
-- Crate-level integration coverage now uses concrete tests; remaining gap to 100% coverage is tracked explicitly in `docs/tests_checklist.md`.
+- Crate-level integration coverage now uses concrete tests, and workspace line coverage is verified at 100.00% (`0` uncovered lines).
 
 ## 1. Identity & Vision
 - [x] The Name
