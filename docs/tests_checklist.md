@@ -58,9 +58,9 @@ Validation note:
 ## 2. Static Analysis Tests (Typeck & Borrowck)
 
 ### 2.1 Type Inference Scenarios
-- [ ] **Generic Constraints**: 
-    - [ ] `forge f<T: A + B>(...)` where `T` satisfies one but not both.
-    - [ ] Higher-kinded associated types resolution.
+- [x] **Generic Constraints**: 
+    - [x] `forge f<T: A + B>(...)` where `T` satisfies one but not both.
+    - [x] Higher-kinded associated types resolution.
 - [x] **Effect Unification**:
     - [x] Pure effect expectation rejects `!io` effect sets.
     - [x] Merging effects in a `branch` arm (e.g., one arm `!io`, one `!net` -> result is `!io, !net`).

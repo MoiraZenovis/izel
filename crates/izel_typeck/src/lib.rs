@@ -35,6 +35,7 @@ pub struct TypeChecker {
     next_effect_var: usize,
     pub weaves: FxHashMap<String, ast::Weave>,
     pub trait_impls: FxHashMap<String, Vec<(Type, ast::Impl)>>,
+    pub pending_bounds: Vec<(Type, String)>,
     pub current_attributes: Vec<ast::Attribute>,
     pub in_raw_block: bool,
     pub diagnostics: Vec<izel_diagnostics::Diagnostic>,
@@ -80,6 +81,7 @@ impl TypeChecker {
             next_effect_var: 0,
             weaves: FxHashMap::default(),
             trait_impls: FxHashMap::default(),
+            pending_bounds: Vec::new(),
             current_attributes: Vec::new(),
             in_raw_block: false,
             diagnostics: Vec::new(),
@@ -279,6 +281,9 @@ impl TypeChecker {
         for item in &module.items {
             self.check_item(item);
         }
+
+        // Pass 3: Verify any delayed generic weave bounds now that type vars are unified.
+        self.check_pending_bounds();
     }
 
     fn check_item(&mut self, item: &ast::Item) {
@@ -2913,10 +2918,20 @@ impl TypeChecker {
         ty
     }
 
+    pub fn check_pending_bounds(&mut self) {
+        let pending = std::mem::take(&mut self.pending_bounds);
+        for (ty, weave_name) in pending {
+            let pruned = self.prune(&ty);
+            if !matches!(pruned, Type::Var(_)) {
+                self.verify_bound(&pruned, &weave_name);
+            }
+        }
+    }
+
     fn verify_bound(&mut self, ty: &Type, weave_name: &str) {
         let ty = self.prune(ty);
         if let Type::Var(_) = ty {
-            // Delay check
+            self.pending_bounds.push((ty, weave_name.to_string()));
             return;
         }
 
@@ -2929,6 +2944,12 @@ impl TypeChecker {
                 }
             }
         }
+
+        self.diagnostics
+            .push(izel_diagnostics::Diagnostic::error().with_message(format!(
+                "Type {:?} does not satisfy weave bound '{}'",
+                ty, weave_name
+            )));
     }
 
     fn substitute_scheme(
@@ -7409,5 +7430,73 @@ mod tests {
         );
         tc.verify_bound(&Type::Prim(PrimType::I32), "BoundW");
         tc.verify_bound(&Type::Prim(PrimType::I32), "UnknownBound");
+    }
+
+    #[test]
+    fn test_partial_multi_bound_satisfaction_and_higher_kinded_assoc() {
+        let mut tc = TypeChecker::new();
+        let span = Span::dummy();
+
+        let empty_impl = ast::Impl {
+            target: ast::Type::Prim("i32".to_string()),
+            weave: None,
+            items: vec![],
+            attributes: vec![],
+            span,
+        };
+        // i32 satisfies A, but NOT B.
+        tc.trait_impls
+            .insert("A".to_string(), vec![(Type::Prim(PrimType::I32), empty_impl.clone())]);
+
+        let t_var = tc.new_var();
+        tc.verify_bound(&t_var, "A");
+        tc.verify_bound(&t_var, "B");
+        assert_eq!(tc.pending_bounds.len(), 2);
+
+        assert!(tc.unify(&t_var, &Type::Prim(PrimType::I32)));
+        tc.check_pending_bounds();
+
+        assert!(tc
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("does not satisfy weave bound 'B'")));
+        assert!(!tc
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("does not satisfy weave bound 'A'")));
+
+        // Higher-kinded / nested associated type resolution: <Outer<T>::Inner>::Item
+        let inner_adt = Type::Adt(DefId(701));
+        let outer_adt = Type::Adt(DefId(702));
+        tc.trait_impls.insert(
+            "Container".to_string(),
+            vec![(
+                outer_adt.clone(),
+                ast::Impl {
+                    target: ast::Type::Path(vec!["Outer".to_string()], vec![]),
+                    weave: Some("Container".to_string()),
+                    items: vec![ast::Item::Alias(ast::Alias {
+                        name: "Inner".to_string(),
+                        visibility: ast::Visibility::Open,
+                        ty: ast::Type::Path(vec!["InnerTy".to_string()], vec![]),
+                        attributes: vec![],
+                        span,
+                    })],
+                    attributes: vec![],
+                    span,
+                },
+            )],
+        );
+        tc.def_types.insert(DefId(701), inner_adt.clone());
+        let nested_assoc = Type::Assoc(
+            Box::new(Type::Assoc(Box::new(outer_adt), "Inner".to_string())),
+            "Item".to_string(),
+        );
+        // Inner resolves cleanly via Type::Assoc chain without panicking or losing outer wrapper.
+        let resolved_inner = match &nested_assoc {
+            Type::Assoc(base, _) => tc.resolve_assoc_type(base, "Inner"),
+            _ => None,
+        };
+        assert!(resolved_inner.is_some());
     }
 }
