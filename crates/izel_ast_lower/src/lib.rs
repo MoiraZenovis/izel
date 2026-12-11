@@ -1523,10 +1523,18 @@ impl<'a> Lowerer<'a> {
                 }
             }
             NodeKind::BranchExpr => {
-                let target = self.lower_element(&node.children[0]);
+                let mut i = 0;
+                let mut target = ast::Expr::Literal(ast::Literal::Nil);
+                while i < node.children.len() {
+                    if let SyntaxElement::Node(n) = &node.children[i] {
+                        target = self.lower_expr(n);
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
                 let mut arms = Vec::new();
 
-                let mut i = 1;
                 while i < node.children.len() {
                     let mut pat = ast::Pattern::Wildcard;
                     let mut guard = None;
@@ -1542,9 +1550,18 @@ impl<'a> Lowerer<'a> {
                         continue;
                     }
 
-                    if let Some(SyntaxElement::Node(n)) = node.children.get(i) {
-                        guard = Some(self.lower_expr(n));
-                        i += 1;
+                    while i < node.children.len() {
+                        match &node.children[i] {
+                            SyntaxElement::Token(t) if t.kind == TokenKind::FatArrow => {
+                                i += 1;
+                                break;
+                            }
+                            SyntaxElement::Node(n) => {
+                                guard = Some(self.lower_expr(n));
+                                i += 1;
+                            }
+                            _ => i += 1,
+                        }
                     }
 
                     while i < node.children.len() {
@@ -1557,8 +1574,6 @@ impl<'a> Lowerer<'a> {
                         if let SyntaxElement::Node(n) = &node.children[i] {
                             body = self.lower_expr(n);
                             i += 1;
-                            // We don't break immediately, we might have multiple nodes?! No, one body expr
-                            // Actually break is safe because body is one parsed Expression.
                             break;
                         }
                         i += 1;
@@ -4865,6 +4880,15 @@ mod tests {
                 SyntaxElement::Node(dummy.clone()),
                 tok(TokenKind::FatArrow),
                 SyntaxElement::Node(dummy.clone()),
+            ],
+        ));
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::BranchExpr,
+            vec![
+                SyntaxElement::Node(dummy.clone()),
+                SyntaxElement::Node(dummy.clone()),
+                tok(TokenKind::FatArrow),
+                tok(TokenKind::Comma),
             ],
         ));
         let _ = lowerer.lower_type(&SyntaxNode::new(
