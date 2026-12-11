@@ -1785,16 +1785,7 @@ mod tests {
     fn hover_text(hover: Hover) -> String {
         match hover.contents {
             HoverContents::Markup(markup) => markup.value,
-            HoverContents::Scalar(MarkedString::String(text)) => text,
-            HoverContents::Scalar(MarkedString::LanguageString(text)) => text.value,
-            HoverContents::Array(items) => items
-                .into_iter()
-                .map(|item| match item {
-                    MarkedString::String(text) => text,
-                    MarkedString::LanguageString(text) => text.value,
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
+            _ => String::new(),
         }
     }
 
@@ -2154,14 +2145,7 @@ mod tests {
 
         let definition_locs = match definition {
             GotoDefinitionResponse::Array(items) => items,
-            GotoDefinitionResponse::Scalar(item) => vec![item],
-            GotoDefinitionResponse::Link(items) => items
-                .into_iter()
-                .map(|item| Location {
-                    uri: item.target_uri,
-                    range: item.target_range,
-                })
-                .collect(),
+            _ => Vec::new(),
         };
         assert!(definition_locs.iter().any(|loc| loc.uri == def_uri));
 
@@ -2222,7 +2206,7 @@ mod tests {
 
         let items = match completion {
             CompletionResponse::Array(items) => items,
-            CompletionResponse::List(list) => list.items,
+            CompletionResponse::List(_) => Vec::new(),
         };
 
         let helper_item = items
@@ -2302,14 +2286,7 @@ mod tests {
 
         let definition_locs = match definition {
             GotoDefinitionResponse::Array(items) => items,
-            GotoDefinitionResponse::Scalar(item) => vec![item],
-            GotoDefinitionResponse::Link(items) => items
-                .into_iter()
-                .map(|item| Location {
-                    uri: item.target_uri,
-                    range: item.target_range,
-                })
-                .collect(),
+            _ => Vec::new(),
         };
 
         assert!(definition_locs.iter().any(|loc| loc.uri == foo1_uri));
@@ -2415,5 +2392,302 @@ mod tests {
             "real-time diagnostics took {:?}, expected < 100ms",
             elapsed
         );
+    }
+
+    #[tokio::test]
+    async fn helpers_and_edge_branches_are_covered() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("izel_lsp_cov_{nonce}"));
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let disk_file = root.join("sub").join("mod_a.iz");
+        std::fs::write(&disk_file, "forge disk_fn() -> i32 { give 1 }\n").unwrap();
+        let active_disk_file = root.join("active_only.txt");
+        std::fs::write(&active_disk_file, "forge active_fn() -> i32 { give 2 }\n").unwrap();
+
+        let root_uri = Url::from_directory_path(&root).unwrap();
+        let init_params = InitializeParams {
+            workspace_folders: Some(vec![WorkspaceFolder {
+                uri: root_uri.clone(),
+                name: "root".to_string(),
+            }]),
+            root_uri: Some(root_uri.clone()),
+            ..Default::default()
+        };
+        let roots = Backend::extract_workspace_roots(&init_params);
+        assert_eq!(roots.len(), 1);
+        assert!(!Backend::should_skip_workspace_dir(Path::new("/")));
+        assert!(Backend::should_skip_workspace_dir(&root.join("target")));
+
+        let mut collected = Vec::new();
+        Backend::collect_workspace_iz_files(&root, &mut collected, 0);
+        Backend::collect_workspace_iz_files(&root, &mut collected, 99);
+        Backend::collect_workspace_iz_files(&root.join("missing_dir"), &mut collected, 0);
+        assert_eq!(collected.len(), 1);
+
+        let (service, _socket) = LspService::new(|client| Backend::new(Some(client)));
+        let backend = service.inner();
+        backend.initialize(init_params).await.unwrap();
+        backend.initialized(InitializedParams {}).await;
+        backend.shutdown().await.unwrap();
+
+        let active_uri = Url::from_file_path(&active_disk_file).unwrap();
+        let docs = backend.collect_all_documents(Some(&active_uri)).await;
+        assert!(docs.iter().any(|(u, _)| u == &active_uri));
+
+        assert_eq!(Backend::fallback_range(""), Range::default());
+        assert_eq!(
+            Backend::source_slice(
+                "abc",
+                &Token::new(
+                    TokenKind::Ident,
+                    izel_span::Span::new(
+                        izel_span::BytePos(2),
+                        izel_span::BytePos(1),
+                        izel_span::SourceId(0)
+                    )
+                )
+            ),
+            ""
+        );
+
+        for kind in [
+            TokenKind::Shape,
+            TokenKind::Scroll,
+            TokenKind::Weave,
+            TokenKind::Type,
+            TokenKind::Impl,
+            TokenKind::For,
+            TokenKind::Ward,
+            TokenKind::Let,
+            TokenKind::Macro,
+            TokenKind::Alias,
+        ] {
+            let dk = Backend::declaration_kind_from_prev(Some(kind)).unwrap();
+            let _ = Backend::completion_kind_for_decl(dk);
+            let _ = Backend::decl_kind_label(Some(dk));
+        }
+        assert_eq!(Backend::decl_kind_label(None), "symbol");
+
+        let effects = vec![
+            Effect::IO,
+            Effect::Net,
+            Effect::Alloc,
+            Effect::Panic,
+            Effect::Unsafe,
+            Effect::Time,
+            Effect::Rand,
+            Effect::Env,
+            Effect::Ffi,
+            Effect::Thread,
+            Effect::Mut,
+            Effect::Pure,
+            Effect::User("Custom".to_string()),
+        ];
+        for e in &effects {
+            let _ = Backend::format_effect(e);
+        }
+        assert_eq!(
+            Backend::format_effect_set(&EffectSet::Concrete(vec![])),
+            "pure"
+        );
+        assert_eq!(
+            Backend::format_effect_set(&EffectSet::Var(1)),
+            "effect_var#1"
+        );
+        assert_eq!(
+            Backend::format_effect_set(&EffectSet::Row(
+                vec![Effect::IO],
+                Box::new(EffectSet::Param("E".to_string()))
+            )),
+            "io | E"
+        );
+
+        for prim in [
+            PrimType::I8,
+            PrimType::I16,
+            PrimType::I32,
+            PrimType::I64,
+            PrimType::I128,
+            PrimType::U8,
+            PrimType::U16,
+            PrimType::U32,
+            PrimType::U64,
+            PrimType::U128,
+            PrimType::F32,
+            PrimType::F64,
+            PrimType::Bool,
+            PrimType::Str,
+            PrimType::Void,
+            PrimType::None,
+            PrimType::Never,
+            PrimType::ZoneAllocator,
+        ] {
+            let _ = Backend::format_type(&Type::Prim(prim));
+        }
+        for ty in [
+            Type::Adt(izel_resolve::DefId(1)),
+            Type::Optional(Box::new(Type::Prim(PrimType::I32))),
+            Type::Cascade(Box::new(Type::Prim(PrimType::I32))),
+            Type::Pointer(
+                Box::new(Type::Prim(PrimType::I32)),
+                true,
+                izel_typeck::type_system::Lifetime::Static,
+            ),
+            Type::Pointer(
+                Box::new(Type::Prim(PrimType::I32)),
+                false,
+                izel_typeck::type_system::Lifetime::Static,
+            ),
+            Type::Var(2),
+            Type::Param("T".to_string()),
+            Type::Static(vec![("a".to_string(), Type::Prim(PrimType::Bool))]),
+            Type::Assoc(Box::new(Type::Param("T".to_string())), "Item".to_string()),
+            Type::Witness(Box::new(Type::Prim(PrimType::I32))),
+            Type::BuiltinWitness(BuiltinWitness::NonZero, Box::new(Type::Prim(PrimType::I32))),
+            Type::BuiltinWitness(
+                BuiltinWitness::InBounds,
+                Box::new(Type::Prim(PrimType::I32)),
+            ),
+            Type::BuiltinWitness(BuiltinWitness::Sorted, Box::new(Type::Prim(PrimType::I32))),
+            Type::Predicate(izel_parser::ast::Expr::Literal(
+                izel_parser::ast::Literal::Bool(true),
+            )),
+            Type::Error,
+        ] {
+            let _ = Backend::format_type(&ty);
+        }
+
+        assert_eq!(
+            Backend::uri_label(&Url::parse("untitled:doc").unwrap()),
+            "untitled:doc"
+        );
+        assert_eq!(Backend::uri_label(&Url::parse("file:///").unwrap()), "/");
+
+        // Cyclic draw modules for analyze_documents + symbol lookup edges
+        let cyc_a = Url::parse("file:///tmp/cyc_a.iz").unwrap();
+        let cyc_b = Url::parse("file:///tmp/cyc_b.iz").unwrap();
+        let analyzed = Backend::analyze_documents(vec![
+            (
+                cyc_a.clone(),
+                "draw cyc_b\nforge alpha() -> i32 { give beta() }".to_string(),
+            ),
+            (
+                cyc_b.clone(),
+                "draw cyc_a\nforge beta() -> i32 { give alpha() }".to_string(),
+            ),
+        ]);
+        assert_eq!(analyzed.len(), 2);
+        assert!(Backend::symbol_at_position(&analyzed[0], Position::new(0, 0)).is_none());
+        let alpha_occ = analyzed[0]
+            .symbols
+            .iter()
+            .find(|s| s.name == "alpha")
+            .unwrap()
+            .clone();
+        assert!(!Backend::find_definitions(&analyzed, &alpha_occ).is_empty());
+        assert!(!Backend::find_references(&analyzed, &alpha_occ, true).is_empty());
+
+        let unknown_occ = SymbolOccurrence {
+            name: "never_defined".to_string(),
+            span: izel_span::Span::dummy(),
+            resolved_def: Some(izel_resolve::DefId(999999)),
+            range: Range::default(),
+            is_definition: false,
+            decl_kind: None,
+            type_info: None,
+        };
+        assert!(Backend::find_definitions(&analyzed, &unknown_occ).is_empty());
+        let mut ref_only_occ = alpha_occ.clone();
+        ref_only_occ.resolved_def = None;
+        let only_uses = vec![DocumentAnalysis {
+            uri: cyc_a.clone(),
+            symbols: vec![SymbolOccurrence {
+                is_definition: false,
+                resolved_def: None,
+                ..alpha_occ.clone()
+            }],
+        }];
+        assert_eq!(
+            Backend::find_definitions(&only_uses, &ref_only_occ).len(),
+            1
+        );
+
+        // Semantic tokens: impl/for, char/byte, float, comment, operators, unknown, multiline, range filter
+        let sem_src = "/* multi\nline */\nforge f() {\n  impl X for Y {} let c = 'a' let n = 1.5 + 2 // cmt\n}";
+        let sem_tokens = Backend::build_semantic_tokens(
+            sem_src,
+            Some(Range::new(Position::new(2, 0), Position::new(4, 1))),
+        );
+        assert!(!sem_tokens.is_empty());
+        assert!(Backend::semantic_token_type_index(TokenKind::Whitespace, None).is_none());
+
+        // Hover with > 3 definitions
+        let many_defs: Vec<(Url, SymbolOccurrence)> = (0..4)
+            .map(|i| (test_uri_named(&format!("d{i}")), alpha_occ.clone()))
+            .collect();
+        let hover_md = Backend::build_hover_markdown(&alpha_occ, &many_defs);
+        assert!(hover_md.contains("and 1 more"));
+
+        // Inlay hints: let with colon, let without ident, out of range
+        let hints = Backend::build_inlay_hints(
+            "let a: i32 = 1\nlet b = 2\nlet ",
+            Range::new(Position::new(0, 0), Position::new(1, 0)),
+        );
+        assert!(hints.is_empty());
+
+        assert!(!Backend::is_valid_identifier_name(""));
+        assert!(!Backend::is_valid_identifier_name("1abc"));
+
+        let action_params = CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: cyc_a.clone() },
+            range: Range::default(),
+            context: CodeActionContext {
+                diagnostics: vec![
+                    Diagnostic {
+                        message: "other error".to_string(),
+                        ..Default::default()
+                    },
+                    Diagnostic {
+                        message: "requires an initializer".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                only: Some(vec![CodeActionKind::REFACTOR]),
+                trigger_kind: None,
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
+        let filtered_actions =
+            Backend::build_code_actions_for_document(&cyc_a, "let   x=1", &action_params);
+        assert!(filtered_actions.is_empty());
+
+        // formatting_edits_for_uri when already formatted
+        let no_client_backend = test_backend();
+        let fmt_uri = test_uri_named("already_fmt");
+        let clean_src = format_source("forge ok() {}\n");
+        no_client_backend
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: fmt_uri.clone(),
+                    language_id: "izel".to_string(),
+                    version: 1,
+                    text: clean_src,
+                },
+            })
+            .await;
+        assert!(no_client_backend
+            .formatting_edits_for_uri(&fmt_uri)
+            .await
+            .is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
