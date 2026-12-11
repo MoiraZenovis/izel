@@ -66,12 +66,12 @@ Validation note:
     - [x] Merging effects in a `branch` arm (e.g., one arm `!io`, one `!net` -> result is `!io, !net`).
 
 ### 2.2 Borrow Checker Violations (To Catch)
-- [ ] **Movement**:
+- [x] **Movement**:
     - [x] Use of a value after it was passed by-value to a `forge`.
-    - [ ] Movement out of a `shape` field.
-- [ ] **References**:
+    - [x] Movement out of a `shape` field.
+- [x] **References**:
     - [x] Creating a `&~` (mutable borrow) while a `&` (immutable) exists.
-    - [ ] Returning a reference to a local variable (dangling pointer).
+    - [x] Returning a reference to a local variable (dangling pointer).
 - [x] **NLL Correctness**:
     - [x] Reborrowing after a previous borrow's last use, but before the end of the scope.
 

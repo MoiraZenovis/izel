@@ -84,6 +84,7 @@ impl BorrowChecker {
         }
         let mut active_zones: Vec<String> = Vec::new();
         let mut zone_allocations: FxHashMap<String, FxHashSet<Local>> = FxHashMap::default();
+        let mut ref_sources: FxHashMap<Local, Local> = FxHashMap::default();
 
         for node in mir.blocks.node_indices() {
             let block = &mir.blocks[node];
@@ -177,6 +178,21 @@ impl BorrowChecker {
                     Instruction::Assign(place, rvalue) => {
                         self.check_rvalue(rvalue, &mut initialized, mir, active_borrows, node);
                         initialized.insert(*place);
+                        match rvalue {
+                            Rvalue::Ref(borrowed_local, _) => {
+                                ref_sources.insert(*place, *borrowed_local);
+                            }
+                            Rvalue::Use(Operand::Move(src) | Operand::Copy(src)) => {
+                                if let Some(&target) = ref_sources.get(src) {
+                                    ref_sources.insert(*place, target);
+                                } else {
+                                    ref_sources.remove(place);
+                                }
+                            }
+                            _ => {
+                                ref_sources.remove(place);
+                            }
+                        }
 
                         // If allocating a new object dynamically (e.g., calling an allocator) and we are inside a zone,
                         // we tag this local as zone-allocated.
@@ -212,8 +228,23 @@ impl BorrowChecker {
                     _ => {}
                 }
             }
-            if let Some(Terminator::SwitchInt(op, _, _)) = &block.terminator {
-                self.check_operand(op, &mut initialized, mir, active_borrows, node);
+            match &block.terminator {
+                Some(Terminator::SwitchInt(op, _, _)) => {
+                    self.check_operand(op, &mut initialized, mir, active_borrows, node);
+                }
+                Some(Terminator::Return(Some(
+                    Operand::Move(ret_local) | Operand::Copy(ret_local),
+                ))) => {
+                    if let Some(&target) = ref_sources.get(ret_local) {
+                        if target.0 >= mir.arg_count {
+                            self.errors.push(format!(
+                                "Cannot return reference to local variable: {}",
+                                mir.locals[target.0].name
+                            ));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
