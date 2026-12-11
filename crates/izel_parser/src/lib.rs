@@ -1742,6 +1742,23 @@ draw std/io::*;
             "forge f() { [1, 2 ; }",
             "forge f() { @; forge g() {} }",
             "forge f() { #[;] forge g() {} }",
+            "type = i32;",
+            "forge f() { branch x { .123 => 1 } }",
+            "forge f() { branch x { (1, 2 ; => 1 } }",
+            "forge f() { branch x { Foo::123 => 1 } }",
+            "forge f() { branch x { Foo { a: 1 ; => 1 } }",
+            "dual ;",
+            "macro m($123) {}",
+            "forge f() { branch x { 1 => 2",
+            "forge f() { let = 1; }",
+            "forge f() { let x: i32 = 1; }",
+            "forge f() { |x }",
+            "@123 forge f() {}",
+            "#[123] forge f() {}",
+            "forge f<T: 123>() {}",
+            "static = 1;",
+            "static X = 1;",
+            "forge f() { bind |x",
         ];
 
         for src in snippets {
@@ -1762,6 +1779,20 @@ draw std/io::*;
         // Direct helper calls for pattern/bind/effect/attr edge cases
         let mut p_pat = Parser::new(vec![], "".to_string());
         let _ = p_pat.parse_pattern();
+        for pat_src in ["~ ;", "Foo { a: 1"] {
+            let mut lexer = izel_lexer::Lexer::new(pat_src, izel_span::SourceId(0));
+            let mut toks = Vec::new();
+            loop {
+                let tok = lexer.next_token();
+                let is_eof = tok.kind == TokenKind::Eof;
+                toks.push(tok);
+                if is_eof {
+                    break;
+                }
+            }
+            let mut p = Parser::new(toks, pat_src.to_string());
+            let _ = p.parse_pattern();
+        }
 
         let mut p_bind = Parser::new(vec![], "".to_string());
         let _ = p_bind.parse_bind_expr(vec![]);
@@ -1771,5 +1802,8 @@ draw std/io::*;
 
         let mut p_attr = Parser::new(vec![], "".to_string());
         let _ = p_attr.parse_attribute();
+
+        let mut p_param = Parser::new(vec![], "".to_string());
+        let _ = p_param.parse_param();
     }
 }
