@@ -527,6 +527,13 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
 
                 let function = if let Some(existing) = self.module.get_function(&gen_name) {
                     existing
+                } else if let Some(existing) = name
+                    .rsplit("::")
+                    .next()
+                    .filter(|short| *short != name)
+                    .and_then(|short| self.module.get_function(&format!("_iz_{}", short)))
+                {
+                    existing
                 } else {
                     let fn_type = if let Some(dest_local) = dest {
                         let ret_ty = llvm_type_static(self.context, &body.locals[dest_local.0].ty)?;
@@ -1994,6 +2001,84 @@ mod tests {
         assert!(ir4.contains("call i32 @llvm.vector.reduce.add.v4i32(<4 x i32>"));
 
         Ok(())
+    }
+
+    #[test]
+    fn test_qualified_call_resolves_declared_short_function() {
+        let context = Context::create();
+        let mut codegen = Codegen::new(&context, "qualified_call_test", "");
+        let target_forge = HirForge {
+            def_id: DefId(1),
+            name: "println".to_string(),
+            name_span: Span::dummy(),
+            params: vec![],
+            ret_type: Type::Prim(PrimType::Void),
+            requires: vec![],
+            ensures: vec![],
+            body: Some(HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            }),
+            attributes: vec![],
+            span: Span::dummy(),
+        };
+        let caller_forge = HirForge {
+            def_id: DefId(2),
+            name: "main".to_string(),
+            name_span: Span::dummy(),
+            params: vec![],
+            ret_type: Type::Prim(PrimType::Void),
+            requires: vec![],
+            ensures: vec![],
+            body: Some(HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            }),
+            attributes: vec![],
+            span: Span::dummy(),
+        };
+        let mut caller_mir = MirBody::new();
+        caller_mir
+            .blocks
+            .node_weight_mut(caller_mir.entry)
+            .unwrap()
+            .instructions
+            .push(Instruction::Call(
+                None,
+                "std::io::println".to_string(),
+                vec![],
+            ));
+        caller_mir
+            .blocks
+            .node_weight_mut(caller_mir.entry)
+            .unwrap()
+            .terminator = Some(Terminator::Return(None));
+
+        let mut target_mir = MirBody::new();
+        target_mir
+            .blocks
+            .node_weight_mut(target_mir.entry)
+            .unwrap()
+            .terminator = Some(Terminator::Return(None));
+
+        let mut mir_bodies = HashMap::new();
+        mir_bodies.insert(DefId(1), target_mir);
+        mir_bodies.insert(DefId(2), caller_mir);
+
+        let module = HirModule {
+            items: vec![
+                HirItem::Forge(Box::new(target_forge)),
+                HirItem::Forge(Box::new(caller_forge)),
+            ],
+        };
+        codegen
+            .gen_module(&module, &mir_bodies)
+            .expect("gen_module should succeed");
+        let ir = codegen.emit_llvm_ir();
+        assert!(ir.contains("call void @_iz_println()"));
+        assert!(!ir.contains("_iz_std::io::println"));
     }
 
     #[test]
