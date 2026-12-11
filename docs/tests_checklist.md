@@ -135,7 +135,7 @@ Validation note:
 
 ### 5.2 `izel-fmt`
 - [x] **Idempotency**: `izel fmt` run twice on the same file should change 0 bytes.
-- [ ] **Correctness**: Ensure formatter never changes code semantics (verified by compiling before and after).
+- [x] **Correctness**: Ensure formatter never changes code semantics (verified by compiling before and after).
 
 ### 5.3 `izel-lsp`
 - [ ] **Go-to-Definition**: Cross-module jumps for types and methods.
