@@ -108,3 +108,81 @@ fn parse_manifest_accepts_whitespace_only_input() {
     assert!(manifest.package.version.is_empty());
     assert!(manifest.dependencies.is_empty());
 }
+
+#[test]
+fn resolve_diamond_dependencies_unifies_compatible_versions() {
+    use izel_pm::{resolve_dependency_graph, SemVer};
+    use std::collections::BTreeMap;
+
+    assert!(SemVer::parse("1.2").is_err());
+    assert!(SemVer::parse("1.2.3.4").is_err());
+    assert!(SemVer::parse("0.2.1")
+        .unwrap()
+        .satisfies_caret(SemVer::parse("0.2.0").unwrap()));
+    assert!(!SemVer::parse("0.3.0")
+        .unwrap()
+        .satisfies_caret(SemVer::parse("0.2.0").unwrap()));
+
+    let mut available = BTreeMap::new();
+    available.insert("a", vec!["1.0.0"]);
+    available.insert("b", vec!["1.0.0"]);
+    available.insert("c", vec!["1.2.0", "1.4.2", "2.0.0"]);
+
+    let mut edges = BTreeMap::new();
+    edges.insert(("a", "1.0.0"), vec![("c", "^1.2.0")]);
+    edges.insert(("b", "1.0.0"), vec![("c", "^1.4.0")]);
+
+    let resolved = resolve_dependency_graph(&[("a", "^1.0.0"), ("b", "^1.0.0")], &edges, &available)
+        .expect("diamond dependencies should unify to 1.4.2");
+    assert_eq!(resolved.get("c").map(String::as_str), Some("1.4.2"));
+
+    // Incompatible diamond constraints must fail cleanly.
+    let mut bad_edges = BTreeMap::new();
+    bad_edges.insert(("a", "1.0.0"), vec![("c", "^1.0.0")]);
+    bad_edges.insert(("b", "1.0.0"), vec![("c", "^2.0.0")]);
+    let err = resolve_dependency_graph(
+        &[("a", "^1.0.0"), ("b", "^1.0.0")],
+        &bad_edges,
+        &available,
+    )
+    .expect_err("conflicting diamond versions should error");
+    assert!(err.contains("Version conflict for package 'c'"));
+}
+
+#[test]
+fn resolve_with_cache_handles_offline_hits_misses_and_online_fallback() {
+    use izel_pm::{resolve_with_cache, RegistryConfig};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let cache_dir = std::env::temp_dir().join(format!("izel_pm_cache_{}", unique));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let cached_pkg = cache_dir.join("std-1.0.0.izpkg");
+    fs::write(&cached_pkg, b"cached").unwrap();
+
+    let mut deps = HashMap::new();
+    deps.insert("std".to_string(), Dependency::Version("1.0.0".to_string()));
+    deps.insert("local".to_string(), Dependency::Path("../local".to_string()));
+    let registry = RegistryConfig::default();
+
+    let offline_hit = resolve_with_cache(&deps, &registry, &cache_dir, true)
+        .expect("cached package should resolve offline");
+    assert_eq!(offline_hit.len(), 1);
+    assert!(offline_hit[0].ends_with("std-1.0.0.izpkg"));
+
+    deps.insert("net".to_string(), Dependency::Version("0.5.0".to_string()));
+    let offline_miss = resolve_with_cache(&deps, &registry, &cache_dir, true)
+        .expect_err("uncached package should fail offline");
+    assert!(offline_miss.contains("not found in offline cache"));
+
+    let online = resolve_with_cache(&deps, &registry, &cache_dir, false)
+        .expect("uncached package should fall back to registry online");
+    assert_eq!(online.len(), 2);
+    assert!(online[0].contains("/net/0.5.0"));
+
+    let _ = fs::remove_dir_all(&cache_dir);
+}

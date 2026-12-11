@@ -129,9 +129,9 @@ Validation note:
 ## 5. Toolchain Verification
 
 ### 5.1 `izel-pm` (Package Manager)
-- [ ] **Dependency Resolution**:
-    - [ ] Construct a tree with diamond dependencies and verify version unification.
-    - [ ] Test offline build cache behavior.
+- [x] **Dependency Resolution**:
+    - [x] Construct a tree with diamond dependencies and verify version unification.
+    - [x] Test offline build cache behavior.
 
 ### 5.2 `izel-fmt`
 - [x] **Idempotency**: `izel fmt` run twice on the same file should change 0 bytes.
