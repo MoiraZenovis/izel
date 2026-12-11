@@ -8,8 +8,6 @@ repository.workspace = true
 
 [dependencies]
 izel_span = { workspace = true }
-izel_diagnostics = { workspace = true }
-tracing = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [features]

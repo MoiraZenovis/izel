@@ -9,8 +9,6 @@ description = "Package manager and dependency resolver for Izel."
 
 [dependencies]
 winnow = { workspace = true }
-anyhow = { workspace = true }
-tracing = { workspace = true }
 
 [[bin]]
 name = "izel"

@@ -12,4 +12,3 @@ izel_parser = { workspace = true }
 izel_lexer = { workspace = true }
 rustc-hash = { workspace = true }
 tracing = { workspace = true }
-anyhow = { workspace = true }

@@ -8,5 +8,5 @@ izel_mir = { workspace = true }
 izel_span = { workspace = true }
 izel_typeck = { workspace = true }
 izel_resolve = { workspace = true }
-petgraph = "0.6"
+petgraph = { workspace = true }
 rustc-hash = "1.1"
