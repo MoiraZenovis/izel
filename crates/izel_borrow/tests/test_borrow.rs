@@ -500,6 +500,7 @@ fn borrow_checker_rejects_passing_zone_slice_to_tide_flow() {
     let mut mir = MirBody::new();
     let slice_buf = Local(0);
     let slice_ref = Local(1);
+    let non_zone = Local(2);
 
     mir.locals.push(LocalData {
         name: "zone_buf".to_string(),
@@ -514,6 +515,11 @@ fn borrow_checker_rejects_passing_zone_slice_to_tide_flow() {
         ),
     });
 
+    mir.locals.push(LocalData {
+        name: "non_zone".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+
     let bb = mir.blocks.node_weight_mut(mir.entry).unwrap();
     bb.instructions
         .push(Instruction::ZoneEnter("scratch".to_string()));
@@ -525,6 +531,19 @@ fn borrow_checker_rejects_passing_zone_slice_to_tide_flow() {
         slice_ref,
         Rvalue::Ref(slice_buf, false),
     ));
+    bb.instructions.push(Instruction::Assign(
+        non_zone,
+        Rvalue::Use(Operand::Constant(Constant::Int(1))),
+    ));
+    bb.instructions
+        .push(Instruction::ZoneEnter("empty_zone".to_string()));
+    bb.instructions.push(Instruction::Call(
+        None,
+        "tide_spawn".to_string(),
+        vec![Operand::Copy(non_zone)],
+    ));
+    bb.instructions
+        .push(Instruction::ZoneExit("empty_zone".to_string()));
     bb.instructions.push(Instruction::Call(
         None,
         "tide_spawn".to_string(),
