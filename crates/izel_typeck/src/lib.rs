@@ -1580,6 +1580,15 @@ impl TypeChecker {
                                 .with_message(format!("Unknown assignment target '{}'", name)),
                         );
                     }
+                } else if matches!(target, ast::Expr::Member(_, _, _)) {
+                    let lhs_ty = self.infer_expr(target);
+                    if !self.unify(&lhs_ty, &rhs_ty) {
+                        self.diagnostics
+                            .push(izel_diagnostics::Diagnostic::error().with_message(format!(
+                                "Type mismatch in assignment. Expected {:?}, found {:?}",
+                                lhs_ty, rhs_ty
+                            )));
+                    }
                 } else {
                     self.diagnostics.push(
                         izel_diagnostics::Diagnostic::error()
@@ -8086,6 +8095,25 @@ mod tests {
             vec![],
         );
         assert_eq!(tc.infer_expr(&val_call), Type::Prim(PrimType::I32));
+        // Member assignment type mismatch
+        tc.define(
+            "rect".to_string(),
+            Type::Static(vec![("w".to_string(), Type::Prim(PrimType::F64))]),
+        );
+        let bad_member_assign = ast::Stmt::Assign {
+            target: ast::Expr::Member(
+                Box::new(ast::Expr::Ident("rect".to_string(), span)),
+                "w".to_string(),
+                span,
+            ),
+            expr: ast::Expr::Literal(ast::Literal::Str("oops".to_string())),
+            span,
+        };
+        let _ = tc.check_stmt(&bad_member_assign);
+        assert!(tc
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("Type mismatch in assignment")));
         tc.pop_scope();
     }
 }

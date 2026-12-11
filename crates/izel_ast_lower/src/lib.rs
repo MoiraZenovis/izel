@@ -685,10 +685,8 @@ impl<'a> Lowerer<'a> {
                         SyntaxElement::Token(t) if t.kind == TokenKind::Equal => {
                             found_eq = true;
                         }
-                        SyntaxElement::Token(t) if !found_eq && t.kind == TokenKind::Ident => {
-                            let text =
-                                self.source[t.span.lo.0 as usize..t.span.hi.0 as usize].to_string();
-                            target = Some(ast::Expr::Ident(text, t.span));
+                        SyntaxElement::Node(n) if !found_eq => {
+                            target = Some(self.lower_expr(n));
                         }
                         SyntaxElement::Node(n) if found_eq => {
                             expr = Some(self.lower_expr(n));

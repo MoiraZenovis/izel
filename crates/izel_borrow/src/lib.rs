@@ -380,7 +380,7 @@ impl BorrowChecker {
 
                             if let Some(current_zone) = active_zones.last() {
                                 let ty = &mir.locals[p.0].ty;
-                                if let Type::Pointer(..) | Type::Adt(..) = ty {
+                                if matches!(ty, Type::Pointer(..) | Type::Adt(..)) {
                                     zone_allocations
                                         .entry(current_zone.clone())
                                         .or_default()
@@ -956,6 +956,10 @@ mod tests {
                 izel_typeck::type_system::Lifetime::Static,
             ),
         });
+        mir.locals.push(LocalData {
+            name: "p".to_string(),
+            ty: izel_typeck::type_system::Type::Prim(izel_typeck::type_system::PrimType::I32),
+        });
         let b1 = mir.blocks.add_node(BasicBlock {
             instructions: vec![
                 Instruction::Call(
@@ -970,6 +974,8 @@ mod tests {
                     vec![Operand::Copy(Local(0)), Operand::Constant(Constant::Int(1))],
                 ),
                 Instruction::Assign(Local(1), Rvalue::Ref(Local(0), false)),
+                Instruction::ZoneEnter("z".to_string()),
+                Instruction::Call(Some(Local(2)), "make_prim".to_string(), vec![]),
             ],
             terminator: None,
         });
