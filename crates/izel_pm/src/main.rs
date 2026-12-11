@@ -1358,4 +1358,50 @@ mod tests {
         fs::set_permissions(&src, writable).expect("restore src permissions");
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn parse_bin_path_and_upsert_dependency_cover_edge_paths() {
+        use super::{parse_bin_path_from_manifest, upsert_dependency};
+        let manifest = concat!(
+            "# comment\n",
+            "[package]\n",
+            "name = \"demo\"\n\n",
+            "[[bin]]\n",
+            "name = \"app\"\n",
+            "path = \"src/custom.iz\"\n",
+        );
+        assert_eq!(
+            parse_bin_path_from_manifest(manifest),
+            Some("src/custom.iz".to_string())
+        );
+        assert_eq!(
+            parse_bin_path_from_manifest("[package]\nname=\"x\"\n"),
+            None
+        );
+
+        let base = "[dependencies]\nfoo = \"0.1.0\"\n\n[dev-dependencies]\nbar = \"0.2.0\"\n";
+        let updated = upsert_dependency(base, "dependencies", "foo", "\"1.0.0\"");
+        assert!(updated.contains("foo = \"1.0.0\""));
+        assert!(!updated.contains("foo = \"0.1.0\""));
+
+        let appended = upsert_dependency(
+            "[package]\nname = \"x\"",
+            "dependencies",
+            "baz",
+            "\"0.3.0\"",
+        );
+        assert!(appended.contains("[dependencies]\nbaz = \"0.3.0\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_external_handles_success_failure_and_missing_binary() {
+        use super::run_external;
+        assert!(run_external("true", &[]).is_ok());
+        let fail = run_external("false", &[]).expect_err("false should fail");
+        assert!(fail.contains("exited with status"));
+        let missing = run_external("izel_definitely_missing_bin_12345", &[])
+            .expect_err("missing binary should fail");
+        assert!(missing.contains("failed to run"));
+    }
 }
