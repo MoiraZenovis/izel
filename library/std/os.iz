@@ -1,3 +1,16 @@
 // library/std/os.iz
 
 // OS-specific extensions are provided per target.
+
+shape OsString {
+    inner: str,
+}
+
+shape OsStr {
+    inner: str,
+}
+
+forge family() -> str
+forge arch() -> str
+forge pid() -> u32
+forge exit(code: i32) -> !

@@ -5,4 +5,11 @@ impl str {
     forge is_empty(&self) -> bool
     forge starts_with(&self, prefix: str) -> bool
     forge ends_with(&self, suffix: str) -> bool
+    forge contains(&self, pat: str) -> bool
+    forge trim(&self) -> str
+    forge split(&self, sep: str) -> Iterator<str>
+    forge replace(&self, from: str, to: str) -> str
+    forge to_uppercase(&self) -> str
+    forge to_lowercase(&self) -> str
+    forge as_bytes(&self) -> Slice<u8>
 }
