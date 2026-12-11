@@ -1691,7 +1691,12 @@ impl<'a> Lowerer<'a> {
                         if let SyntaxElement::Node(arg_node) = gc {
                             if matches!(
                                 arg_node.kind,
-                                NodeKind::Ident | NodeKind::PathExpr | NodeKind::Type
+                                NodeKind::Ident
+                                    | NodeKind::PathExpr
+                                    | NodeKind::Type
+                                    | NodeKind::PointerType
+                                    | NodeKind::OptionalType
+                                    | NodeKind::SliceType
                             ) {
                                 args.push(ast::GenericArg::Type(self.lower_type(arg_node)));
                             } else {

@@ -837,7 +837,18 @@ impl Parser {
 
             while self.current_kind() != close && self.current_kind() != TokenKind::Eof {
                 let start = self.pos;
-                let arg = self.parse_expr(Precedence::Comparison);
+                let arg = if matches!(
+                    self.current_kind(),
+                    TokenKind::Ampersand
+                        | TokenKind::AmpersandTilde
+                        | TokenKind::Star
+                        | TokenKind::Question
+                        | TokenKind::OpenBracket
+                ) {
+                    self.parse_type()
+                } else {
+                    self.parse_expr(Precedence::Comparison)
+                };
                 children.push(SyntaxElement::Node(SyntaxNode::new(
                     NodeKind::GenericArg,
                     vec![SyntaxElement::Node(arg)],
