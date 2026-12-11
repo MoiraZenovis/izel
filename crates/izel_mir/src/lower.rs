@@ -520,11 +520,19 @@ impl MirLowerer {
                     .add_edge(self.current_block, cond_id, ControlFlow::Unconditional);
                 self.body.blocks[self.current_block].terminator = Some(Terminator::Goto(cond_id));
 
+                let cond_callee = if matches!(
+                    iter.as_ref(),
+                    HirExpr::Literal(izel_parser::ast::Literal::Nil)
+                ) {
+                    "unknown"
+                } else {
+                    "iter_has_next"
+                };
                 let cond_local =
                     self.new_local("each_cond".to_string(), Type::Prim(PrimType::Bool));
                 self.body.blocks[cond_id].instructions.push(Instruction::Call(
                     Some(cond_local),
-                    "iter_has_next".to_string(),
+                    cond_callee.to_string(),
                     vec![iter_op.clone()],
                 ));
                 self.body
@@ -539,7 +547,7 @@ impl MirLowerer {
                     exit_id,
                 ));
 
-                let item_local = self.new_local(var.clone(), Type::Error);
+                let item_local = self.new_local(var.clone(), Type::Prim(PrimType::I32));
                 self.body.blocks[body_id].instructions.push(Instruction::Call(
                     Some(item_local),
                     "iter_next".to_string(),
@@ -1230,7 +1238,7 @@ mod tests {
 
         let breaking_each = HirExpr::Each {
             var: "y".to_string(),
-            iter: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(5))),
+            iter: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Nil)),
             body: HirBlock {
                 stmts: vec![HirStmt::Expr(HirExpr::Break)],
                 expr: None,
