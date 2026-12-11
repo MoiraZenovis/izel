@@ -171,7 +171,10 @@ mod tests {
 
     #[test]
     fn test_strings() {
-        assert_eq!(lex("\"hello\""), vec![TokenKind::Str { terminated: true }]);
+        assert_eq!(
+            lex(" \"hello\" "),
+            vec![TokenKind::Str { terminated: true }]
+        );
         assert_eq!(
             lex("\"hello\\nworld\""),
             vec![TokenKind::Str { terminated: true }]
