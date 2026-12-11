@@ -21,9 +21,15 @@ forge process_graph() {
 
         // Perform some processing
         let ~curr = head;
-        while let Some(node) = curr {
-            // print(node.value);
-            curr = node.next;
+        loop {
+            branch curr {
+                Some(node) => {
+                    curr = node.next;
+                }
+                _ => {
+                    break;
+                }
+            }
         }
 
         // Error: memory escapes the zone block!
