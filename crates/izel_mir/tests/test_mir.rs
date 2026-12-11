@@ -249,3 +249,124 @@ fn dce_covers_binary_unary_ref_abort_and_unused_phi_paths() {
         .iter()
         .any(|instr| matches!(instr, Instruction::Phi(Local(4), _))));
 }
+
+#[test]
+fn pipeline_fusion_combines_consecutive_iterator_calls() {
+    let mut body = MirBody::new();
+    for idx in 0..4 {
+        body.locals.push(LocalData {
+            name: format!("v{idx}"),
+            ty: Type::Prim(PrimType::I32),
+        });
+    }
+
+    let entry = body.entry;
+    let block = body.blocks.node_weight_mut(entry).unwrap();
+    block.instructions.push(Instruction::Call(
+        Some(Local(1)),
+        "map".to_string(),
+        vec![Operand::Copy(Local(0)), Operand::Constant(Constant::Int(1))],
+    ));
+    block.instructions.push(Instruction::Call(
+        Some(Local(2)),
+        "filter".to_string(),
+        vec![Operand::Move(Local(1)), Operand::Constant(Constant::Int(2))],
+    ));
+    block.instructions.push(Instruction::Call(
+        Some(Local(3)),
+        "collect".to_string(),
+        vec![Operand::Copy(Local(2))],
+    ));
+    block.terminator = Some(Terminator::Return(Some(Operand::Move(Local(3)))));
+
+    PipelineFusion::run(&mut body);
+
+    let block = body.blocks.node_weight(entry).unwrap();
+    assert_eq!(block.instructions.len(), 1);
+    assert!(matches!(
+        &block.instructions[0],
+        Instruction::Call(Some(Local(3)), name, args)
+            if name == "map_filter_collect" && args.len() == 3
+    ));
+}
+
+#[test]
+fn licm_hoists_loop_invariant_assignments_to_preheader() {
+    let mut body = MirBody::new();
+    for idx in 0..4 {
+        body.locals.push(LocalData {
+            name: format!("l{idx}"),
+            ty: Type::Prim(PrimType::I32),
+        });
+    }
+
+    let entry = body.entry;
+    let header = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+    let loop_body = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+    let exit = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+
+    body.blocks
+        .add_edge(entry, header, ControlFlow::Unconditional);
+    body.blocks[entry].instructions.push(Instruction::Assign(
+        Local(0),
+        Rvalue::Use(Operand::Constant(Constant::Int(10))),
+    ));
+    body.blocks[entry].terminator = Some(Terminator::Goto(header));
+
+    body.blocks
+        .add_edge(header, loop_body, ControlFlow::Conditional(true));
+    body.blocks
+        .add_edge(header, exit, ControlFlow::Conditional(false));
+    body.blocks[header].terminator = Some(Terminator::SwitchInt(
+        Operand::Constant(Constant::Bool(true)),
+        vec![(1, loop_body)],
+        exit,
+    ));
+
+    body.blocks
+        .add_edge(loop_body, header, ControlFlow::Unconditional);
+    // Invariant assignment: depends only on Local(0) defined outside the loop.
+    body.blocks[loop_body].instructions.push(Instruction::Assign(
+        Local(1),
+        Rvalue::Binary(
+            BinOp::Add,
+            Operand::Copy(Local(0)),
+            Operand::Constant(Constant::Int(5)),
+        ),
+    ));
+    // Variant assignment: depends on Local(2) which is defined inside the loop.
+    body.blocks[loop_body].instructions.push(Instruction::Assign(
+        Local(2),
+        Rvalue::Binary(
+            BinOp::Add,
+            Operand::Copy(Local(2)),
+            Operand::Constant(Constant::Int(1)),
+        ),
+    ));
+    body.blocks[loop_body].terminator = Some(Terminator::Goto(header));
+    body.blocks[exit].terminator = Some(Terminator::Return(None));
+
+    Licm::run(&mut body);
+
+    assert!(body.blocks[entry]
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::Assign(Local(1), _))));
+    assert!(!body.blocks[loop_body]
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::Assign(Local(1), _))));
+    assert!(body.blocks[loop_body]
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::Assign(Local(2), _))));
+}
