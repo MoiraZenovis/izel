@@ -245,15 +245,15 @@ impl MirLowerer {
                     let op_val = self.rvalue_to_operand(rv);
                     Rvalue::Use(op_val)
                 }
-                UnaryOp::Neg | UnaryOp::Not | UnaryOp::BitNot => {
+                UnaryOp::Neg => {
                     let rv = self.lower_expr(inner);
                     let op_val = self.rvalue_to_operand(rv);
-                    let mir_op = match op {
-                        UnaryOp::Neg => UnOp::Neg,
-                        UnaryOp::Not | UnaryOp::BitNot => UnOp::Not,
-                        _ => unreachable!(),
-                    };
-                    Rvalue::Unary(mir_op, op_val)
+                    Rvalue::Unary(UnOp::Neg, op_val)
+                }
+                UnaryOp::Not | UnaryOp::BitNot => {
+                    let rv = self.lower_expr(inner);
+                    let op_val = self.rvalue_to_operand(rv);
+                    Rvalue::Unary(UnOp::Not, op_val)
                 }
             },
             HirExpr::Call(callee, args, requires, ret_ty) => {
@@ -1357,5 +1357,176 @@ mod tests {
             Instruction::Assert(_, msg)
                 if msg.contains("division by zero: NonZero<i32> invariant violated")
         )));
+    }
+
+    #[test]
+    fn test_lower_remaining_expr_and_type_inference_edges() {
+        let mut lowerer = MirLowerer::new();
+        lowerer.forge_name = "tco_fn".to_string();
+        lowerer.param_defs = vec![DefId(1), DefId(2)];
+        let p1 = lowerer.new_local("p1".to_string(), Type::Prim(PrimType::I32));
+        let p2 = lowerer.new_local("p2".to_string(), Type::Prim(PrimType::I32));
+        lowerer.write_variable(DefId(1), p1);
+        lowerer.write_variable(DefId(2), p2);
+
+        // Let without initializer
+        lowerer.lower_stmt(&HirStmt::Let {
+            def_id: DefId(3),
+            name: "uninit".to_string(),
+            ty: Type::Prim(PrimType::I32),
+            init: None,
+            span: izel_span::Span::dummy(),
+        });
+
+        // UnaryOp::Deref
+        let deref = HirExpr::Unary(
+            UnaryOp::Deref,
+            Box::new(HirExpr::Ident(
+                "p1".to_string(),
+                DefId(1),
+                Type::Prim(PrimType::I32),
+                izel_span::Span::dummy(),
+            )),
+            Type::Prim(PrimType::I32),
+        );
+        let _ = lowerer.lower_expr(&deref);
+
+        // infer_expr_type variants
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Float(1.5))),
+            Type::Prim(PrimType::F64)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Str(
+                "a".into()
+            ))),
+            Type::Prim(PrimType::Str)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Binary(
+                izel_parser::ast::BinaryOp::Add,
+                Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(1))),
+                Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(2))),
+                Type::Prim(PrimType::I64),
+            )),
+            Type::Prim(PrimType::I64)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Unary(
+                UnaryOp::Neg,
+                Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(1))),
+                Type::Prim(PrimType::I32),
+            )),
+            Type::Prim(PrimType::I32)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Given {
+                cond: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+                then_block: HirBlock {
+                    stmts: vec![],
+                    expr: None,
+                    span: izel_span::Span::dummy()
+                },
+                else_expr: None,
+                ty: Type::Prim(PrimType::Bool),
+            }),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Zone {
+                name: "z".into(),
+                body: HirBlock {
+                    stmts: vec![],
+                    expr: None,
+                    span: izel_span::Span::dummy()
+                },
+                ty: Type::Prim(PrimType::Void),
+            }),
+            Type::Prim(PrimType::Void)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Return(None)),
+            Type::Prim(PrimType::Void)
+        );
+
+        // operand_type & infer_rvalue_type variants
+        assert_eq!(
+            lowerer.operand_type(&Operand::Constant(Constant::Float(1.0))),
+            Type::Prim(PrimType::F64)
+        );
+        assert_eq!(
+            lowerer.operand_type(&Operand::Constant(Constant::Bool(false))),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.operand_type(&Operand::Constant(Constant::Str("x".into()))),
+            Type::Prim(PrimType::Str)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Use(Operand::Constant(Constant::Int(1)))),
+            Type::Prim(PrimType::I32)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Unary(
+                UnOp::Not,
+                Operand::Constant(Constant::Bool(true))
+            )),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Unary(
+                UnOp::Neg,
+                Operand::Constant(Constant::Float(2.0))
+            )),
+            Type::Prim(PrimType::F64)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Binary(
+                BinOp::Add,
+                Operand::Constant(Constant::Float(1.0)),
+                Operand::Constant(Constant::Int(2)),
+            )),
+            Type::Prim(PrimType::F64)
+        );
+        let err_local = lowerer.new_local("err".into(), Type::Error);
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Binary(
+                BinOp::Add,
+                Operand::Copy(err_local),
+                Operand::Constant(Constant::Int(2)),
+            )),
+            Type::Prim(PrimType::I32)
+        );
+
+        // Given with else_expr that terminates via Return
+        let given_ret = HirExpr::Given {
+            cond: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+            then_block: HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: izel_span::Span::dummy(),
+            },
+            else_expr: Some(Box::new(HirExpr::Return(None))),
+            ty: Type::Prim(PrimType::Void),
+        };
+        let _ = lowerer.lower_expr(&given_ret);
+
+        // TCO tail call with fewer args than param_defs
+        let tco_short = HirExpr::Return(Some(Box::new(HirExpr::Call(
+            Box::new(HirExpr::Ident(
+                "tco_fn".into(),
+                DefId(99),
+                Type::Error,
+                izel_span::Span::dummy(),
+            )),
+            vec![HirExpr::Literal(izel_parser::ast::Literal::Int(1))],
+            vec![],
+            Type::Prim(PrimType::I32),
+        ))));
+        let _ = lowerer.lower_expr(&tco_short);
     }
 }
