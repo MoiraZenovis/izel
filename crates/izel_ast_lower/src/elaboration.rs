@@ -344,12 +344,13 @@ mod tests {
         assert!(find_forge(&dual.items, "encode").is_some());
         assert!(find_forge(&dual.items, "decode").is_some());
 
-        let Some(ast::Item::Forge(roundtrip)) = generated else {
-            panic!("expected generated forge item")
-        };
-        assert_eq!(roundtrip.name, "Codec_test");
-        assert!(roundtrip.effects.iter().any(|eff| eff == "io"));
-        assert!(roundtrip.attributes.iter().any(|attr| attr.name == "test"));
+        assert!(matches!(
+            generated,
+            Some(ast::Item::Forge(ref roundtrip))
+                if roundtrip.name == "Codec_test"
+                    && roundtrip.effects.iter().any(|eff| eff == "io")
+                    && roundtrip.attributes.iter().any(|attr| attr.name == "test")
+        ));
     }
 
     #[test]
@@ -418,9 +419,9 @@ mod tests {
         );
         let roundtrip_item =
             elaborate_dual(&mut eff_dual).expect("effectful dual should emit round-trip test");
-        let ast::Item::Forge(f) = roundtrip_item else {
-            panic!("expected generated round-trip test forge")
-        };
-        assert_eq!(f.name, "AstNode_test");
+        assert!(matches!(
+            roundtrip_item,
+            ast::Item::Forge(ref f) if f.name == "AstNode_test"
+        ));
     }
 }
