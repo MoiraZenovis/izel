@@ -4,6 +4,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+static EXEC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_exec() -> std::sync::MutexGuard<'static, ()> {
+    EXEC_LOCK.lock().unwrap()
+}
+
 fn run_izel_pm(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_izel"))
         .env("IZEL_PM_DRY_RUN", "1")
@@ -38,6 +44,7 @@ fn unique_temp_path(label: &str) -> PathBuf {
 
 #[test]
 fn cli_help_and_build_paths_are_callable() {
+    let _guard = lock_exec();
     let help = run_izel_pm(&[]);
     assert!(
         help.status.success(),
@@ -59,6 +66,7 @@ fn cli_help_and_build_paths_are_callable() {
 
 #[test]
 fn cli_run_paths_cover_empty_and_forwarded_args() {
+    let _guard = lock_exec();
     let run_empty = run_izel_pm(&["run"]);
     assert!(
         run_empty.status.success(),
@@ -82,6 +90,7 @@ fn cli_run_paths_cover_empty_and_forwarded_args() {
 
 #[test]
 fn cli_new_command_creates_project_files() {
+    let _guard = lock_exec();
     let root = unique_temp_path("new-success");
     let root_arg = root.to_string_lossy().to_string();
 
@@ -102,6 +111,7 @@ fn cli_new_command_creates_project_files() {
 
 #[test]
 fn cli_new_command_reports_creation_errors() {
+    let _guard = lock_exec();
     let output = run_izel_pm(&["new", "/dev/null/izel-pm-nope"]);
 
     assert!(
@@ -115,6 +125,7 @@ fn cli_new_command_reports_creation_errors() {
 
 #[test]
 fn cli_unknown_command_returns_error_and_usage() {
+    let _guard = lock_exec();
     let output = run_izel_pm(&["deploy"]);
 
     assert!(!output.status.success(), "unknown command should fail");
@@ -126,6 +137,7 @@ fn cli_unknown_command_returns_error_and_usage() {
 
 #[test]
 fn cli_all_subcommand_success_paths_are_callable() {
+    let _guard = lock_exec();
     let root = unique_temp_path("new-kinds");
     let root_lib = unique_temp_path("new-lib");
     let root_ws = unique_temp_path("new-workspace");
@@ -193,6 +205,7 @@ fn cli_all_subcommand_success_paths_are_callable() {
 
 #[test]
 fn cli_add_and_remove_update_manifest_dependencies() {
+    let _guard = lock_exec();
     let root = unique_temp_path("manifest-edit");
     fs::create_dir_all(&root).expect("temp root should be created");
     let manifest = root.join("Izel.toml");
@@ -236,6 +249,7 @@ fn cli_add_and_remove_update_manifest_dependencies() {
 
 #[test]
 fn cli_build_in_izel_manifest_project_uses_izelc_path() {
+    let _guard = lock_exec();
     let root = unique_temp_path("izel-build");
     fs::create_dir_all(root.join("src")).expect("src directory should be created");
     fs::write(
@@ -262,6 +276,7 @@ fn cli_build_in_izel_manifest_project_uses_izelc_path() {
 
 #[test]
 fn cli_run_in_izel_manifest_project_uses_izelc_with_run_flag() {
+    let _guard = lock_exec();
     let root = unique_temp_path("izel-run");
     fs::create_dir_all(root.join("src")).expect("src directory should be created");
     fs::write(
@@ -289,6 +304,7 @@ fn cli_run_in_izel_manifest_project_uses_izelc_with_run_flag() {
 
 #[test]
 fn cli_usage_errors_cover_invalid_forms() {
+    let _guard = lock_exec();
     let cases: Vec<Vec<&str>> = vec![
         vec!["bench", "a", "b"],
         vec!["check", "x"],
@@ -338,6 +354,7 @@ fn cli_usage_errors_cover_invalid_forms() {
 #[cfg(unix)]
 #[test]
 fn cli_real_execution_paths_cover_build_run_doc_lint_bench_and_audit() {
+    let _guard = lock_exec();
     use std::os::unix::fs::PermissionsExt;
 
     let izel_bin = env!("CARGO_BIN_EXE_izel");
@@ -544,6 +561,7 @@ exit 0
 
 #[test]
 fn cli_bench_with_filter_and_error_paths_cover_remaining_pm_branches() {
+    let _guard = lock_exec();
     let root = unique_temp_path("izel-pm-extra");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("target/doc")).unwrap();
