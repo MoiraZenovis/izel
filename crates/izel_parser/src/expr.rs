@@ -361,7 +361,7 @@ impl Parser {
         children.extend(self.eat_trivia());
         children.push(SyntaxElement::Token(self.bump())); // .
         children.extend(self.eat_trivia());
-        if self.current_kind() == TokenKind::Ident {
+        if self.is_naming_ident() {
             children.push(SyntaxElement::Token(self.bump()));
         }
         SyntaxNode::new(NodeKind::MemberExpr, children)
@@ -410,7 +410,7 @@ impl Parser {
         if self.current_kind() == TokenKind::Dot {
             children.push(SyntaxElement::Token(self.bump())); // .
             children.extend(self.eat_trivia());
-            if self.current_kind() == TokenKind::Ident {
+            if self.is_naming_ident() {
                 children.push(SyntaxElement::Token(self.bump()));
             }
         }

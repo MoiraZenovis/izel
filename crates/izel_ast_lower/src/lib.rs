@@ -1212,7 +1212,7 @@ impl<'a> Lowerer<'a> {
                 let mut is_optional = false;
                 for child in &node.children {
                     if let SyntaxElement::Token(t) = child {
-                        if t.kind == TokenKind::Ident {
+                        if self.is_naming_ident(t.kind) {
                             name =
                                 self.source[t.span.lo.0 as usize..t.span.hi.0 as usize].to_string();
                         } else if t.kind == TokenKind::Question {
