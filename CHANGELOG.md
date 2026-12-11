@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Added `examples/showcase_pipeline.iz` (end-to-end runnable showcase) and `examples/README.md` indexing all 26 examples.
+- Added compiler pipeline and CLI showcase visuals under `docs/assets/` embedded in `README.md`.
 - Expanded book chapters under `docs/book/` with complete introductory coverage.
 - Expanded normative and compatibility content under `docs/spec/`.
 - Added concrete compile-pass/compile-fail fixtures replacing empty keep-files.
@@ -31,6 +33,11 @@ All notable changes to this project will be documented in this file.
 - Added parser/runtime regressions covering plain assignment statements and `while` loop execution for both `i = ...` and `~i = ...` update styles.
 
 ### Changed
+- Fixed `izel_parser` trivia handling after `{` in empty braced declarations (`bridge`, `shape`, `impl`, `scroll`, `ward`, `dual`, `weave`, `branch`) so following declarations are preserved.
+- Fixed `izel_typeck` cascade `!` / `or "context"` inference to unwrap `Type::Cascade` / `Type::Optional` without unifying the context string with the success type.
+- Fixed `izel_codegen` JIT and optimization handling (`zone::allocator` lowering, unresolved external symbol guard in `run_jit()`, and `Terminator::Return` LLVM type normalization preventing `-O1`..`-O3` `SIGSEGV`).
+- Updated `izel_pm` (`izel new`) binary template `src/main.iz` to `give 0;` for clean exit code `0`.
+- Updated outdated examples (`examples/cascade_errors.iz`, `examples/shape.iz`, `examples/traits_test.iz`) and reconciled `docs/po_checklist.md` and `docs/tests_checklist.md` to 100.00% workspace line coverage.
 - Replaced transitional dual round-trip test body generation with an empty, valid body.
 - Type checker now records inferred expression types in `expr_types`.
 - MIR codegen now emits LLVM phi handling instead of no-op fallback behavior.

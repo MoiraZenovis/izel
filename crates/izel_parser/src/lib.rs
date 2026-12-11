@@ -232,6 +232,7 @@ impl Parser {
         children.extend(self.eat_trivia());
         if self.current_kind() == TokenKind::OpenBrace {
             children.push(SyntaxElement::Token(self.bump())); // {
+            children.extend(self.eat_trivia());
             while self.current_kind() != TokenKind::CloseBrace
                 && self.current_kind() != TokenKind::Eof
             {
@@ -320,6 +321,7 @@ impl Parser {
             return SyntaxNode::new(NodeKind::ShapeDecl, children);
         }
         children.push(SyntaxElement::Token(self.bump()));
+        children.extend(self.eat_trivia());
         while self.current_kind() != TokenKind::CloseBrace && self.current_kind() != TokenKind::Eof
         {
             let start = self.pos;
@@ -347,6 +349,7 @@ impl Parser {
         }
         if self.current_kind() == TokenKind::OpenBrace {
             children.push(SyntaxElement::Token(self.bump()));
+            children.extend(self.eat_trivia());
             while self.current_kind() != TokenKind::CloseBrace
                 && self.current_kind() != TokenKind::Eof
             {
@@ -509,6 +512,7 @@ impl Parser {
         children.extend(self.eat_trivia());
         if self.current_kind() == TokenKind::OpenBrace {
             children.push(SyntaxElement::Token(self.bump()));
+            children.extend(self.eat_trivia());
             while self.current_kind() != TokenKind::CloseBrace
                 && self.current_kind() != TokenKind::Eof
             {
@@ -636,6 +640,7 @@ impl Parser {
             return SyntaxNode::new(NodeKind::WardDecl, children);
         }
         children.push(SyntaxElement::Token(self.bump()));
+        children.extend(self.eat_trivia());
         while self.current_kind() != TokenKind::CloseBrace && self.current_kind() != TokenKind::Eof
         {
             let start = self.pos;
@@ -671,6 +676,7 @@ impl Parser {
         children.extend(self.eat_trivia());
         if self.current_kind() == TokenKind::OpenBrace {
             children.push(SyntaxElement::Token(self.bump()));
+            children.extend(self.eat_trivia());
             while self.current_kind() != TokenKind::CloseBrace
                 && self.current_kind() != TokenKind::Eof
             {
@@ -742,6 +748,7 @@ impl Parser {
             return SyntaxNode::new(NodeKind::WeaveDecl, children);
         }
         children.push(SyntaxElement::Token(self.bump()));
+        children.extend(self.eat_trivia());
         while self.current_kind() != TokenKind::CloseBrace && self.current_kind() != TokenKind::Eof
         {
             let start = self.pos;
@@ -1060,6 +1067,7 @@ impl Parser {
             return SyntaxNode::new(NodeKind::BranchExpr, children);
         }
         children.push(SyntaxElement::Token(self.bump()));
+        children.extend(self.eat_trivia());
         while self.current_kind() != TokenKind::CloseBrace && self.current_kind() != TokenKind::Eof
         {
             let start = self.pos;
@@ -1837,5 +1845,54 @@ draw std/io::*;
             let node = p.parse_type();
             assert!(!node.children.is_empty());
         }
+    }
+
+    #[test]
+    fn test_empty_braced_blocks_preserve_following_decls() {
+        let src = r#"
+shape EmptyShape {
+}
+scroll EmptyScroll {
+}
+shape impl EmptyShape {
+}
+ward EmptyWard {
+}
+dual shape EmptyDual {
+}
+weave EmptyWeave {
+}
+bridge "C" {
+}
+forge main() -> i32 {
+    let x = 1;
+    let y = branch x {
+    };
+    give 0;
+}
+"#;
+        let mut lexer = izel_lexer::Lexer::new(src, izel_span::SourceId(0));
+        let mut tokens = Vec::new();
+        loop {
+            let tok = lexer.next_token();
+            let is_eof = tok.kind == TokenKind::Eof;
+            tokens.push(tok);
+            if is_eof {
+                break;
+            }
+        }
+        let mut parser = Parser::new(tokens, src.to_string());
+        let root = parser.parse_source_file();
+        let has_main = root.children.iter().any(|el| {
+            if let SyntaxElement::Node(n) = el {
+                n.kind == NodeKind::ForgeDecl
+            } else {
+                false
+            }
+        });
+        assert!(
+            has_main,
+            "forge main() must not be swallowed by empty braces"
+        );
     }
 }

@@ -270,6 +270,11 @@ fn cli_lsp_subcommand_is_reachable_in_test_mode() {
         "lsp command failed with closed stdin: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        output.stdout.is_empty(),
+        "lsp command must not write banner text to stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]

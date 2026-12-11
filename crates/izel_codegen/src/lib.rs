@@ -545,6 +545,14 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 self.builder.build_store(ptr, val)?;
             }
             Instruction::Call(dest, name, args) => {
+                if name == "zone::allocator" {
+                    if let Some(dest_local) = dest {
+                        let ty = llvm_type_static(self.context, &body.locals[dest_local.0].ty)?;
+                        let ptr = self.locals[dest_local];
+                        self.builder.build_store(ptr, ty.const_zero())?;
+                    }
+                    return Ok(());
+                }
                 let gen_name = format!("_iz_{}", name);
                 let mut llvm_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
                 for arg in args {
@@ -705,9 +713,43 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
     fn gen_terminator(&mut self, term: &Terminator, body: &MirBody) -> Result<()> {
         match term {
             Terminator::Return(op) => {
+                let expected_ret = self
+                    .builder
+                    .get_insert_block()
+                    .and_then(|bb| bb.get_parent())
+                    .and_then(|f| f.get_type().get_return_type());
                 if let Some(o) = op {
                     let val = self.gen_operand(o, body)?;
-                    self.builder.build_return(Some(&val))?;
+                    if let Some(expected_ty) = expected_ret {
+                        if val.get_type() != expected_ty {
+                            if let (
+                                BasicValueEnum::IntValue(iv),
+                                inkwell::types::BasicTypeEnum::IntType(it),
+                            ) = (val, expected_ty)
+                            {
+                                let cast = if iv.get_type().get_bit_width() < it.get_bit_width() {
+                                    self.builder.build_int_z_extend(iv, it, "ret_ext")?
+                                } else {
+                                    self.builder.build_int_truncate_or_bit_cast(
+                                        iv,
+                                        it,
+                                        "ret_trunc",
+                                    )?
+                                };
+                                self.builder.build_return(Some(&cast))?;
+                            } else {
+                                let zero = expected_ty.const_zero();
+                                self.builder.build_return(Some(&zero))?;
+                            }
+                        } else {
+                            self.builder.build_return(Some(&val))?;
+                        }
+                    } else {
+                        self.builder.build_return(None)?;
+                    }
+                } else if let Some(expected_ty) = expected_ret {
+                    let zero = expected_ty.const_zero();
+                    self.builder.build_return(Some(&zero))?;
                 } else {
                     self.builder.build_return(None)?;
                 }
@@ -1839,6 +1881,28 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
         if let Some(f) = self.module.get_function("izel_io_last_error_kind") {
             execution_engine.add_global_mapping(&f, izel_io_last_error_kind as *const () as usize);
+        }
+
+        const KNOWN_C_SYMBOLS: &[&str] = &[
+            "printf", "puts", "putchar", "getchar", "write", "read", "open", "close", "lseek",
+            "malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "memcmp",
+            "strlen", "strcmp", "strncmp", "strcpy", "strncpy", "snprintf", "sprintf", "fopen",
+            "fclose", "fread", "fwrite", "fflush", "exit", "abort", "atoi", "atol", "strtol",
+            "strtod", "sqrt", "sin", "cos", "tan", "pow", "floor", "ceil", "fabs",
+        ];
+        for f in self.module.get_functions() {
+            if f.count_basic_blocks() == 0 {
+                let name = f.get_name().to_string_lossy();
+                if !name.starts_with("llvm.")
+                    && !name.starts_with("izel_io_")
+                    && !KNOWN_C_SYMBOLS.contains(&name.as_ref())
+                {
+                    return Err(anyhow!(
+                        "LLVM JIT Error: unresolved external function '{}'",
+                        name
+                    ));
+                }
+            }
         }
 
         unsafe {
@@ -3774,5 +3838,154 @@ mod tests {
             .add_function("_iz_main", ctx.i64_type().fn_type(&[], false), None);
         cg_i64.ensure_c_main_wrapper().unwrap();
         assert!(cg_i64.module.get_function("main").is_some());
+    }
+
+    #[test]
+    fn run_jit_rejects_unresolved_external_call_and_handles_zone_allocator() {
+        use izel_mir::{
+            BasicBlock, Constant, Instruction, Local, LocalData, MirBody, Operand, Terminator,
+        };
+        use izel_typeck::type_system::{PrimType, Type};
+
+        let ctx = Context::create();
+        let cg = Codegen::new(&ctx, "zone_alloc_test", "");
+        let i32_ty = ctx.i32_type();
+        let func = cg
+            .module
+            .add_function("_iz_main", i32_ty.fn_type(&[], false), None);
+
+        let mut body = MirBody::new();
+        body.locals.push(LocalData {
+            name: "alloc".into(),
+            ty: Type::Prim(PrimType::ZoneAllocator),
+        });
+        let entry = body.entry;
+        body.blocks[entry] = BasicBlock {
+            instructions: vec![
+                Instruction::Call(Some(Local(0)), "zone::allocator".into(), vec![]),
+                Instruction::Call(None, "zone::allocator".into(), vec![]),
+            ],
+            terminator: Some(Terminator::Return(Some(Operand::Constant(Constant::Int(
+                0,
+            ))))),
+        };
+        let mut mir_cg = MirCodegen::new(&ctx, &cg.module, &cg.builder);
+        mir_cg.gen_mir_body(func, &body).unwrap();
+        assert_eq!(cg.run_jit().unwrap(), 0);
+
+        // Unresolved external call should return an error instead of segfaulting.
+        let ctx2 = Context::create();
+        let cg2 = Codegen::new(&ctx2, "unresolved_test", "");
+        let i32_ty = ctx2.i32_type();
+        let main_fn = cg2
+            .module
+            .add_function("_iz_main", i32_ty.fn_type(&[], false), None);
+        let ext_fn =
+            cg2.module
+                .add_function("_iz_missing_runtime_fn", i32_ty.fn_type(&[], false), None);
+        let bb = ctx2.append_basic_block(main_fn, "entry");
+        cg2.builder.position_at_end(bb);
+        let call = cg2.builder.build_call(ext_fn, &[], "res").unwrap();
+        let val = call.try_as_basic_value().left().unwrap();
+        cg2.builder.build_return(Some(&val)).unwrap();
+        let err = cg2.run_jit().unwrap_err();
+        assert!(err.to_string().contains("unresolved external function"));
+    }
+
+    #[test]
+    fn mir_return_normalizes_mismatched_and_missing_return_values() {
+        use izel_mir::{BasicBlock, Constant, MirBody, Operand, Terminator};
+
+        let ctx = Context::create();
+        let cg = Codegen::new(&ctx, "ret_norm_mod", "");
+        let i32_ty = ctx.i32_type();
+        let void_ty = ctx.void_type();
+
+        // 1. i1 returned from i32 function -> zext
+        let f_zext = cg
+            .module
+            .add_function("f_zext", i32_ty.fn_type(&[], false), None);
+        let mut b_zext = MirBody::new();
+        b_zext.blocks[b_zext.entry] = BasicBlock {
+            instructions: vec![],
+            terminator: Some(Terminator::Return(Some(Operand::Constant(Constant::Bool(
+                true,
+            ))))),
+        };
+        MirCodegen::new(&ctx, &cg.module, &cg.builder)
+            .gen_mir_body(f_zext, &b_zext)
+            .unwrap();
+
+        // 2. i64 returned from i32 function -> trunc
+        let f_trunc = cg
+            .module
+            .add_function("f_trunc", i32_ty.fn_type(&[], false), None);
+        let bb_t = ctx.append_basic_block(f_trunc, "entry");
+        cg.builder.position_at_end(bb_t);
+        let mut mc_trunc = MirCodegen::new(&ctx, &cg.module, &cg.builder);
+        let i64_val = ctx.i64_type().const_int(7, false);
+        let i64_ptr = cg.builder.build_alloca(ctx.i64_type(), "v64").unwrap();
+        cg.builder.build_store(i64_ptr, i64_val).unwrap();
+        let mut b_trunc = MirBody::new();
+        b_trunc.locals.push(izel_mir::LocalData {
+            name: "v64".into(),
+            ty: Type::Prim(PrimType::I64),
+        });
+        mc_trunc.locals.insert(izel_mir::Local(0), i64_ptr);
+        mc_trunc
+            .gen_terminator(
+                &Terminator::Return(Some(Operand::Copy(izel_mir::Local(0)))),
+                &b_trunc,
+            )
+            .unwrap();
+
+        // 3. f64 returned from i32 function -> zero fallback
+        let f_float = cg
+            .module
+            .add_function("f_float", i32_ty.fn_type(&[], false), None);
+        let mut b_float = MirBody::new();
+        b_float.blocks[b_float.entry] = BasicBlock {
+            instructions: vec![],
+            terminator: Some(Terminator::Return(Some(Operand::Constant(
+                Constant::Float(1.5),
+            )))),
+        };
+        MirCodegen::new(&ctx, &cg.module, &cg.builder)
+            .gen_mir_body(f_float, &b_float)
+            .unwrap();
+
+        // 4. Unresolved void call + value returned from void function -> ret void
+        let f_void = cg
+            .module
+            .add_function("f_void", void_ty.fn_type(&[], false), None);
+        let mut b_void = MirBody::new();
+        b_void.blocks[b_void.entry] = BasicBlock {
+            instructions: vec![izel_mir::Instruction::Call(
+                None,
+                "some_void_ext".into(),
+                vec![],
+            )],
+            terminator: Some(Terminator::Return(Some(Operand::Constant(Constant::Int(
+                1,
+            ))))),
+        };
+        MirCodegen::new(&ctx, &cg.module, &cg.builder)
+            .gen_mir_body(f_void, &b_void)
+            .unwrap();
+
+        // 5. Return(None) from i32 function -> zero fallback
+        let f_none = cg
+            .module
+            .add_function("f_none", i32_ty.fn_type(&[], false), None);
+        let mut b_none = MirBody::new();
+        b_none.blocks[b_none.entry] = BasicBlock {
+            instructions: vec![],
+            terminator: Some(Terminator::Return(None)),
+        };
+        MirCodegen::new(&ctx, &cg.module, &cg.builder)
+            .gen_mir_body(f_none, &b_none)
+            .unwrap();
+
+        assert!(cg.module.verify().is_ok());
     }
 }
