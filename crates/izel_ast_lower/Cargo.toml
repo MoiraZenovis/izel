@@ -7,4 +7,3 @@ edition = "2021"
 izel_parser = { workspace = true }
 izel_lexer = { workspace = true }
 izel_span = { workspace = true }
-rustc-hash = { workspace = true }

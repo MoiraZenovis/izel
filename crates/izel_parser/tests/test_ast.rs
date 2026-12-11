@@ -452,3 +452,46 @@ fn alpha_eq_option_and_mismatch_paths_are_exercised() {
     assert!(arm_no_guard.alpha_eq(&arm_no_guard.clone()));
     assert!(!arm_no_guard.alpha_eq(&arm_with_guard));
 }
+
+#[test]
+fn stmt_assign_alpha_eq_checks_target_and_expr() {
+    use izel_parser::ast::{AlphaEq, Expr, Literal, Stmt};
+    use izel_span::Span;
+    let s1 = Stmt::Assign {
+        target: Expr::Ident("x".to_string(), Span::dummy()),
+        expr: Expr::Literal(Literal::Int(1)),
+        span: Span::dummy(),
+    };
+    let s2 = Stmt::Assign {
+        target: Expr::Ident("x".to_string(), Span::dummy()),
+        expr: Expr::Literal(Literal::Int(1)),
+        span: Span::dummy(),
+    };
+    assert!(s1.alpha_eq(&s2));
+}
+
+#[test]
+fn index_and_slice_alpha_eq_are_checked() {
+    use izel_parser::ast::{AlphaEq, Expr, Literal, Type};
+    use izel_span::Span;
+    let idx1 = Expr::Index(
+        Box::new(Expr::Ident("arr".to_string(), Span::dummy())),
+        Box::new(Expr::Literal(Literal::Int(0))),
+    );
+    let idx2 = Expr::Index(
+        Box::new(Expr::Ident("arr".to_string(), Span::dummy())),
+        Box::new(Expr::Literal(Literal::Int(0))),
+    );
+    let idx3 = Expr::Index(
+        Box::new(Expr::Ident("arr".to_string(), Span::dummy())),
+        Box::new(Expr::Literal(Literal::Int(1))),
+    );
+    assert!(idx1.alpha_eq(&idx2));
+    assert!(!idx1.alpha_eq(&idx3));
+
+    let s1 = Type::Slice(Box::new(Type::Prim("i32".to_string())));
+    let s2 = Type::Slice(Box::new(Type::Prim("i32".to_string())));
+    let s3 = Type::Slice(Box::new(Type::Prim("u64".to_string())));
+    assert!(s1.alpha_eq(&s2));
+    assert!(!s1.alpha_eq(&s3));
+}

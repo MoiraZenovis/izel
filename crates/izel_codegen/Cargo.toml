@@ -16,4 +16,3 @@ izel_resolve = { workspace = true }
 izel_typeck = { workspace = true }
 inkwell = { workspace = true }
 anyhow = { workspace = true }
-tracing = { workspace = true }

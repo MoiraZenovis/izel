@@ -158,3 +158,100 @@ fn generate_ignores_doc_attribute_without_string_argument() {
     assert!(docs.contains("## Forge: no_doc_text"));
     assert!(!docs.contains("None"));
 }
+
+#[test]
+fn generate_documents_shape_fields_scrolls_weaves_duals_and_wards() {
+    let mut generator = DocGenerator::new();
+    let mut pkt = shape("Packet");
+    pkt.attributes.push(attr(
+        "doc",
+        vec![ast::Expr::Literal(ast::Literal::Str(
+            "Network packet".to_string(),
+        ))],
+    ));
+    pkt.fields.push(ast::Field {
+        name: "len".to_string(),
+        ty: ast::Type::Prim("i32".to_string()),
+        visibility: ast::Visibility::Open,
+        span: dummy_span(),
+    });
+
+    let scroll = ast::Scroll {
+        name: "State".to_string(),
+        visibility: ast::Visibility::Open,
+        variants: vec![ast::Variant {
+            name: "Ready".to_string(),
+            fields: None,
+            span: dummy_span(),
+        }],
+        attributes: vec![],
+        span: dummy_span(),
+    };
+
+    let weave = ast::Weave {
+        name: "Codec".to_string(),
+        visibility: ast::Visibility::Open,
+        parents: vec![],
+        associated_types: vec![],
+        methods: vec![],
+        attributes: vec![],
+        span: dummy_span(),
+    };
+
+    let dual = ast::Dual {
+        name: "Wire".to_string(),
+        visibility: ast::Visibility::Open,
+        generic_params: vec![],
+        items: vec![ast::Item::Shape(shape("Inner"))],
+        attributes: vec![],
+        span: dummy_span(),
+    };
+
+    let ward = ast::Ward {
+        name: "net".to_string(),
+        visibility: ast::Visibility::Open,
+        items: vec![ast::Item::Forge(forge("send", vec![]))],
+        attributes: vec![],
+        span: dummy_span(),
+    };
+
+    let module = ast::Module {
+        items: vec![
+            ast::Item::Shape(pkt),
+            ast::Item::Scroll(scroll),
+            ast::Item::Weave(weave),
+            ast::Item::Dual(dual),
+            ast::Item::Ward(ward),
+        ],
+    };
+
+    let docs = generator.generate(&module);
+    assert!(docs.contains("## Shape: Packet"));
+    assert!(docs.contains("Network packet"));
+    assert!(docs.contains("- `len`"));
+    assert!(docs.contains("## Scroll: State"));
+    assert!(docs.contains("- `Ready`"));
+    assert!(docs.contains("## Weave: Codec"));
+    assert!(docs.contains("## Dual: Wire"));
+    assert!(docs.contains("## Shape: Inner"));
+    assert!(docs.contains("## Ward: net"));
+    assert!(docs.contains("## Forge: send"));
+}
+
+#[test]
+fn generate_ignores_non_doc_attributes_on_shape() {
+    let mut generator = DocGenerator::new();
+    let module = ast::Module {
+        items: vec![ast::Item::Shape(ast::Shape {
+            name: "Tagged".to_string(),
+            visibility: ast::Visibility::Open,
+            generic_params: vec![],
+            fields: vec![],
+            attributes: vec![attr("derive", vec![])],
+            invariants: vec![],
+            span: dummy_span(),
+        })],
+    };
+    let docs = generator.generate(&module);
+    assert!(docs.contains("## Shape: Tagged"));
+}

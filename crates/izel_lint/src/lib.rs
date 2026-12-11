@@ -68,3 +68,57 @@ impl<AST> Lint<AST> for NoOpLint {
 
     fn check(&self, _ast: &AST, _context: &mut LintContext) {}
 }
+
+/// Reports non-snake_case `forge` names in an AST module.
+pub struct SnakeCaseForgeLint;
+
+impl Lint<izel_parser::ast::Module> for SnakeCaseForgeLint {
+    fn name(&self) -> &str {
+        "snake_case_forge"
+    }
+
+    fn check(&self, module: &izel_parser::ast::Module, context: &mut LintContext) {
+        for item in &module.items {
+            if let izel_parser::ast::Item::Forge(f) = item {
+                if f.name.chars().any(|c| c.is_ascii_uppercase()) {
+                    context.report(izel_diagnostics::warning(format!(
+                        "forge '{}' should use snake_case naming",
+                        f.name
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// Reports `forge` definitions with an empty body block.
+pub struct EmptyForgeBodyLint;
+
+impl Lint<izel_parser::ast::Module> for EmptyForgeBodyLint {
+    fn name(&self) -> &str {
+        "empty_forge_body"
+    }
+
+    fn check(&self, module: &izel_parser::ast::Module, context: &mut LintContext) {
+        for item in &module.items {
+            if let izel_parser::ast::Item::Forge(f) = item {
+                if let Some(body) = &f.body {
+                    if body.stmts.is_empty() && body.expr.is_none() {
+                        context.report(izel_diagnostics::warning(format!(
+                            "forge '{}' has an empty body",
+                            f.name
+                        )));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Builds the default AST lint manager.
+pub fn default_lint_manager() -> LintManager<izel_parser::ast::Module> {
+    let mut manager = LintManager::new();
+    manager.add(SnakeCaseForgeLint);
+    manager.add(EmptyForgeBodyLint);
+    manager
+}

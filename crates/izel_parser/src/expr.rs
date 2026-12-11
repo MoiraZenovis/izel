@@ -86,6 +86,8 @@ impl Parser {
 
             if kind == TokenKind::OpenParen {
                 lhs = self.parse_call(lhs);
+            } else if kind == TokenKind::OpenBracket {
+                lhs = self.parse_index_expr(lhs);
             } else if kind == TokenKind::DoubleColon {
                 lhs = self.parse_path_or_turbofish(lhs);
             } else if kind == TokenKind::OpenBrace {
@@ -251,6 +253,15 @@ impl Parser {
                 self.parse_seek_expr(children)
             }
             TokenKind::Raw => self.parse_raw_expr(),
+            TokenKind::Break => {
+                children.push(SyntaxElement::Token(self.bump()));
+                SyntaxNode::new(NodeKind::BreakExpr, children)
+            }
+            TokenKind::Next => {
+                children.push(SyntaxElement::Token(self.bump()));
+                SyntaxNode::new(NodeKind::NextExpr, children)
+            }
+            TokenKind::OpenBrace => self.parse_block(),
             _ => {
                 children.push(SyntaxElement::Token(self.bump()));
                 SyntaxNode::new(NodeKind::Error, children)
@@ -356,12 +367,24 @@ impl Parser {
         SyntaxNode::new(NodeKind::StructLiteral, children)
     }
 
+    fn parse_index_expr(&mut self, lhs: SyntaxNode) -> SyntaxNode {
+        let mut children = vec![SyntaxElement::Node(lhs)];
+        children.extend(self.eat_trivia());
+        children.push(SyntaxElement::Token(self.bump())); // [
+        children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+        children.extend(self.eat_trivia());
+        if self.current_kind() == TokenKind::CloseBracket {
+            children.push(SyntaxElement::Token(self.bump()));
+        }
+        SyntaxNode::new(NodeKind::IndexExpr, children)
+    }
+
     fn parse_member_access(&mut self, lhs: SyntaxNode) -> SyntaxNode {
         let mut children = vec![SyntaxElement::Node(lhs)];
         children.extend(self.eat_trivia());
         children.push(SyntaxElement::Token(self.bump())); // .
         children.extend(self.eat_trivia());
-        if self.current_kind() == TokenKind::Ident {
+        if self.is_naming_ident() {
             children.push(SyntaxElement::Token(self.bump()));
         }
         SyntaxNode::new(NodeKind::MemberExpr, children)
@@ -410,7 +433,7 @@ impl Parser {
         if self.current_kind() == TokenKind::Dot {
             children.push(SyntaxElement::Token(self.bump())); // .
             children.extend(self.eat_trivia());
-            if self.current_kind() == TokenKind::Ident {
+            if self.is_naming_ident() {
                 children.push(SyntaxElement::Token(self.bump()));
             }
         }
@@ -551,5 +574,13 @@ mod tests {
             .children
             .iter()
             .any(|child| matches!(child, SyntaxElement::Token(t) if t.kind == TokenKind::Ident)));
+    }
+
+    #[test]
+    fn test_parse_expr_recovery_and_missing_ident_paths() {
+        for src in ["m!(1", "foo::", "foo.", "foo?.", "seek { 1 } catch { 2 }"] {
+            let node = parse_test_expr(src, Precedence::None);
+            assert!(!node.children.is_empty());
+        }
     }
 }

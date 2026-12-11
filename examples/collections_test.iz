@@ -4,7 +4,7 @@
 draw std::collections::*
 
 forge main() {
-    let mut v = Vec::new()
+    let ~v = Vec::new()
     v.push(10)
     v.push(20)
     
@@ -12,11 +12,11 @@ forge main() {
     let len = v.len()
     let val = v.pop()
 
-    let mut map = HashMap::new()
+    let ~map = HashMap::new()
     map.insert("hello", 42)
     let mval = map.get(&"hello")
 
-    let mut btree = BTreeMap::new()
+    let ~btree = BTreeMap::new()
     btree.insert(100, "world")
     let bval = btree.remove(&100)
 }

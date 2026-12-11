@@ -4,6 +4,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+static EXEC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_exec() -> std::sync::MutexGuard<'static, ()> {
+    EXEC_LOCK.lock().unwrap()
+}
+
 fn run_izel_pm(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_izel"))
         .env("IZEL_PM_DRY_RUN", "1")
@@ -38,6 +44,7 @@ fn unique_temp_path(label: &str) -> PathBuf {
 
 #[test]
 fn cli_help_and_build_paths_are_callable() {
+    let _guard = lock_exec();
     let help = run_izel_pm(&[]);
     assert!(
         help.status.success(),
@@ -59,6 +66,7 @@ fn cli_help_and_build_paths_are_callable() {
 
 #[test]
 fn cli_run_paths_cover_empty_and_forwarded_args() {
+    let _guard = lock_exec();
     let run_empty = run_izel_pm(&["run"]);
     assert!(
         run_empty.status.success(),
@@ -82,6 +90,7 @@ fn cli_run_paths_cover_empty_and_forwarded_args() {
 
 #[test]
 fn cli_new_command_creates_project_files() {
+    let _guard = lock_exec();
     let root = unique_temp_path("new-success");
     let root_arg = root.to_string_lossy().to_string();
 
@@ -102,6 +111,7 @@ fn cli_new_command_creates_project_files() {
 
 #[test]
 fn cli_new_command_reports_creation_errors() {
+    let _guard = lock_exec();
     let output = run_izel_pm(&["new", "/dev/null/izel-pm-nope"]);
 
     assert!(
@@ -115,6 +125,7 @@ fn cli_new_command_reports_creation_errors() {
 
 #[test]
 fn cli_unknown_command_returns_error_and_usage() {
+    let _guard = lock_exec();
     let output = run_izel_pm(&["deploy"]);
 
     assert!(!output.status.success(), "unknown command should fail");
@@ -126,6 +137,7 @@ fn cli_unknown_command_returns_error_and_usage() {
 
 #[test]
 fn cli_all_subcommand_success_paths_are_callable() {
+    let _guard = lock_exec();
     let root = unique_temp_path("new-kinds");
     let root_lib = unique_temp_path("new-lib");
     let root_ws = unique_temp_path("new-workspace");
@@ -193,6 +205,7 @@ fn cli_all_subcommand_success_paths_are_callable() {
 
 #[test]
 fn cli_add_and_remove_update_manifest_dependencies() {
+    let _guard = lock_exec();
     let root = unique_temp_path("manifest-edit");
     fs::create_dir_all(&root).expect("temp root should be created");
     let manifest = root.join("Izel.toml");
@@ -236,6 +249,7 @@ fn cli_add_and_remove_update_manifest_dependencies() {
 
 #[test]
 fn cli_build_in_izel_manifest_project_uses_izelc_path() {
+    let _guard = lock_exec();
     let root = unique_temp_path("izel-build");
     fs::create_dir_all(root.join("src")).expect("src directory should be created");
     fs::write(
@@ -262,6 +276,7 @@ fn cli_build_in_izel_manifest_project_uses_izelc_path() {
 
 #[test]
 fn cli_run_in_izel_manifest_project_uses_izelc_with_run_flag() {
+    let _guard = lock_exec();
     let root = unique_temp_path("izel-run");
     fs::create_dir_all(root.join("src")).expect("src directory should be created");
     fs::write(
@@ -289,6 +304,7 @@ fn cli_run_in_izel_manifest_project_uses_izelc_with_run_flag() {
 
 #[test]
 fn cli_usage_errors_cover_invalid_forms() {
+    let _guard = lock_exec();
     let cases: Vec<Vec<&str>> = vec![
         vec!["bench", "a", "b"],
         vec!["check", "x"],
@@ -333,4 +349,299 @@ fn cli_usage_errors_cover_invalid_forms() {
             stderr
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_real_execution_paths_cover_build_run_doc_lint_bench_and_audit() {
+    let _guard = lock_exec();
+    use std::os::unix::fs::PermissionsExt;
+
+    let izel_bin = env!("CARGO_BIN_EXE_izel");
+    let root = unique_temp_path("real-paths");
+    fs::create_dir_all(&root).expect("create root");
+
+    // 1. Unknown project layout for build and run
+    let unknown_build = Command::new(izel_bin)
+        .arg("build")
+        .current_dir(&root)
+        .output()
+        .expect("run izel build in empty dir");
+    assert!(!unknown_build.status.success());
+
+    let unknown_run = Command::new(izel_bin)
+        .arg("run")
+        .current_dir(&root)
+        .output()
+        .expect("run izel run in empty dir");
+    assert!(!unknown_run.status.success());
+
+    // 2. add/remove when Izel.toml is missing
+    let missing_add = Command::new(izel_bin)
+        .args(["add", "foo"])
+        .current_dir(&root)
+        .output()
+        .expect("run izel add without Izel.toml");
+    assert!(!missing_add.status.success());
+
+    let missing_remove = Command::new(izel_bin)
+        .args(["remove", "foo"])
+        .current_dir(&root)
+        .output()
+        .expect("run izel remove without Izel.toml");
+    assert!(!missing_remove.status.success());
+
+    // 3. Izel.toml project without entry source -> error
+    fs::write(
+        root.join("Izel.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[[bin]]\npath = \"src/custom.iz\"\n",
+    )
+    .expect("write Izel.toml");
+    let no_entry = Command::new(izel_bin)
+        .arg("build")
+        .current_dir(&root)
+        .output()
+        .expect("run izel build without entry source");
+    assert!(!no_entry.status.success());
+
+    // 4. Read-only Izel.toml -> write error on add/remove
+    let mut perms = fs::metadata(root.join("Izel.toml"))
+        .expect("meta")
+        .permissions();
+    perms.set_mode(0o444);
+    fs::set_permissions(root.join("Izel.toml"), perms).expect("set ro");
+    let ro_add = Command::new(izel_bin)
+        .args(["add", "foo"])
+        .current_dir(&root)
+        .output()
+        .expect("run izel add on ro");
+    assert!(!ro_add.status.success());
+    let ro_rm = Command::new(izel_bin)
+        .args(["remove", "foo"])
+        .current_dir(&root)
+        .output()
+        .expect("run izel remove on ro");
+    assert!(!ro_rm.status.success());
+    let mut rw = fs::metadata(root.join("Izel.toml"))
+        .expect("meta")
+        .permissions();
+    rw.set_mode(0o644);
+    fs::set_permissions(root.join("Izel.toml"), rw).expect("set rw");
+
+    // 5. Add src/custom.iz and exercise build --release --target + run with forwarded args
+    fs::create_dir_all(root.join("src")).expect("create src");
+    fs::write(root.join("src/custom.iz"), "forge main() { give 0 }\n").expect("write custom.iz");
+
+    let run_forwarded = Command::new(izel_bin)
+        .args(["run", "--", "arg1"])
+        .current_dir(&root)
+        .output()
+        .expect("run with forwarded args");
+    assert!(!run_forwarded.status.success());
+
+    let ok_build = Command::new(izel_bin)
+        .args(["build", "--release", "--target", "x86_64-unknown-linux-gnu"])
+        .env("IZEL_PM_IZELC", "true")
+        .current_dir(&root)
+        .output()
+        .expect("build with mock izelc true");
+    assert!(ok_build.status.success());
+
+    let fail_build = Command::new(izel_bin)
+        .arg("build")
+        .env("IZEL_PM_IZELC", "false")
+        .current_dir(&root)
+        .output()
+        .expect("build with mock izelc false");
+    assert!(!fail_build.status.success());
+
+    let _fallback_izelc = Command::new(izel_bin)
+        .arg("build")
+        .env("IZEL_PM_IZELC", "izelc_definitely_missing_12345")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&root)
+        .output()
+        .expect("build with missing explicit izelc");
+
+    let non_exec_izelc = Command::new(izel_bin)
+        .arg("build")
+        .env("IZEL_PM_IZELC", root.join("Izel.toml"))
+        .current_dir(&root)
+        .output()
+        .expect("build with non-executable izelc");
+    assert!(!non_exec_izelc.status.success());
+
+    // 6. Mock PATH tools for doc --open, bench <filter>, lint fallback, and audit
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("create bin_dir");
+    let mock_cargo = bin_dir.join("cargo");
+    fs::write(
+        &mock_cargo,
+        r#"#!/usr/bin/env sh
+if [ "$1" = "clippy" ] && [ "$2" = "--workspace" ]; then
+  exit 1
+fi
+if [ "$1" = "audit" ] && [ -n "$IZEL_MOCK_AUDIT_FAIL" ]; then
+  exit 1
+fi
+exit 0
+"#,
+    )
+    .expect("write mock cargo");
+    fs::set_permissions(&mock_cargo, fs::Permissions::from_mode(0o755)).expect("chmod cargo");
+
+    let mock_xdg = bin_dir.join("xdg-open");
+    fs::write(&mock_xdg, "#!/usr/bin/env sh\nexit 0\n").expect("write mock xdg-open");
+    fs::set_permissions(&mock_xdg, fs::Permissions::from_mode(0o755)).expect("chmod xdg-open");
+
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // doc --open when target/doc/index.html is missing
+    let doc_missing = Command::new(izel_bin)
+        .args(["doc", "--open"])
+        .env("PATH", &path_env)
+        .current_dir(&root)
+        .output()
+        .expect("doc --open missing");
+    assert!(!doc_missing.status.success());
+
+    // doc --open when target/doc/index.html exists
+    fs::create_dir_all(root.join("target/doc")).expect("create target/doc");
+    fs::write(root.join("target/doc/index.html"), "<html></html>").expect("write index.html");
+    let doc_ok = Command::new(izel_bin)
+        .args(["doc", "--open"])
+        .env("PATH", &path_env)
+        .current_dir(&root)
+        .output()
+        .expect("doc --open ok");
+    assert!(doc_ok.status.success());
+
+    // bench with filter
+    let bench_ok = Command::new(izel_bin)
+        .args(["bench", "my_filter"])
+        .env("PATH", &path_env)
+        .current_dir(&root)
+        .output()
+        .expect("bench with filter");
+    assert!(bench_ok.status.success());
+
+    // lint fallback
+    let lint_ok = Command::new(izel_bin)
+        .arg("lint")
+        .env("PATH", &path_env)
+        .current_dir(&root)
+        .output()
+        .expect("lint fallback");
+    assert!(lint_ok.status.success());
+
+    // audit fail and success
+    let audit_fail = Command::new(izel_bin)
+        .arg("audit")
+        .env("PATH", &path_env)
+        .env("IZEL_MOCK_AUDIT_FAIL", "1")
+        .current_dir(&root)
+        .output()
+        .expect("audit fail");
+    assert!(!audit_fail.status.success());
+
+    let audit_ok = Command::new(izel_bin)
+        .arg("audit")
+        .env("PATH", &path_env)
+        .current_dir(&root)
+        .output()
+        .expect("audit ok");
+    assert!(audit_ok.status.success());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_bench_with_filter_and_error_paths_cover_remaining_pm_branches() {
+    let _guard = lock_exec();
+    let root = unique_temp_path("izel-pm-extra");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("target/doc")).unwrap();
+    fs::write(
+        root.join("Izel.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/main.iz"), "forge main() -> i32 { 0 }\n").unwrap();
+    fs::write(root.join("target/doc/index.html"), "<html></html>").unwrap();
+
+    // 1. bench without filter and bench with filter
+    let bench_all = run_izel_pm_in(&["bench"], &root);
+    assert!(bench_all.status.success());
+    let bench_out = run_izel_pm_in(&["bench", "my_bench"], &root);
+    assert!(bench_out.status.success());
+
+    // 2. doc --open when browser binary is missing in PATH (cargo/izelc present, xdg-open absent)
+    let mock_bin = root.join("mock_bin_no_browser");
+    fs::create_dir_all(&mock_bin).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for tool in ["cargo", "izelc"] {
+            let p = mock_bin.join(tool);
+            fs::write(
+                &p,
+                "#!/bin/sh
+exit 0
+",
+            )
+            .unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let doc_out = std::process::Command::new(env!("CARGO_BIN_EXE_izel"))
+        .args(["doc", "--open"])
+        .current_dir(&root)
+        .env("PATH", &mock_bin)
+        .env_remove("IZEL_PM_DRY_RUN")
+        .output()
+        .unwrap();
+    assert!(!doc_out.status.success());
+
+    // 3. run_izelc when izelc cannot be located (isolated copy of izel binary + empty PATH)
+    let isolated_izel = root.join("izel-isolated");
+    fs::copy(env!("CARGO_BIN_EXE_izel"), &isolated_izel).unwrap();
+    let missing_izelc = std::process::Command::new(&isolated_izel)
+        .arg("build")
+        .current_dir(&root)
+        .env("PATH", "")
+        .env("IZEL_PM_IZELC", "/nonexistent/izelc")
+        .env_remove("IZEL_PM_DRY_RUN")
+        .output()
+        .unwrap();
+    assert!(!missing_izelc.status.success());
+    let stderr = String::from_utf8_lossy(&missing_izelc.stderr);
+    assert!(stderr.contains("failed to locate izelc executable"));
+
+    // 4. run_izelc when izelc exits via signal (Unix)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let killer = root.join("killer_izelc.sh");
+        fs::write(&killer, "#!/bin/sh\nkill -9 $$\n").unwrap();
+        let mut perms = fs::metadata(&killer).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&killer, perms).unwrap();
+
+        let sig_out = std::process::Command::new(env!("CARGO_BIN_EXE_izel"))
+            .arg("build")
+            .current_dir(&root)
+            .env("IZEL_PM_IZELC", &killer)
+            .env_remove("IZEL_PM_DRY_RUN")
+            .output()
+            .unwrap();
+        assert!(!sig_out.status.success());
+        let sig_err = String::from_utf8_lossy(&sig_out.stderr);
+        assert!(sig_err.contains("signal"), "unexpected stderr: {sig_err}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
 }

@@ -344,15 +344,13 @@ mod tests {
         assert!(find_forge(&dual.items, "encode").is_some());
         assert!(find_forge(&dual.items, "decode").is_some());
 
-        assert!(matches!(generated, Some(ast::Item::Forge(_))));
-        let mut roundtrip_opt = None;
-        if let Some(ast::Item::Forge(roundtrip)) = generated {
-            roundtrip_opt = Some(roundtrip);
-        }
-        let roundtrip = roundtrip_opt.expect("expected generated forge item");
-        assert_eq!(roundtrip.name, "Codec_test");
-        assert!(roundtrip.effects.iter().any(|eff| eff == "io"));
-        assert!(roundtrip.attributes.iter().any(|attr| attr.name == "test"));
+        assert!(matches!(
+            generated,
+            Some(ast::Item::Forge(ref roundtrip))
+                if roundtrip.name == "Codec_test"
+                    && roundtrip.effects.iter().any(|eff| eff == "io")
+                    && roundtrip.attributes.iter().any(|attr| attr.name == "test")
+        ));
     }
 
     #[test]
@@ -365,5 +363,65 @@ mod tests {
         assert_eq!(dual.items.len(), 3);
         assert!(find_forge(&dual.items, "encode").is_some());
         assert!(find_forge(&dual.items, "decode").is_some());
+    }
+
+    #[test]
+    fn elaborate_dual_nested_shape_generates_symmetric_json_codec_and_roundtrip() {
+        let span = izel_span::Span::dummy();
+        let nested_shape = ast::Shape {
+            name: "AstNode".to_string(),
+            visibility: ast::Visibility::Open,
+            generic_params: vec![],
+            fields: vec![
+                ast::Field {
+                    name: "kind".to_string(),
+                    ty: ast::Type::Prim("str".to_string()),
+                    visibility: ast::Visibility::Open,
+                    span,
+                },
+                ast::Field {
+                    name: "child".to_string(),
+                    ty: ast::Type::Path(vec!["AstNode".to_string()], vec![]),
+                    visibility: ast::Visibility::Open,
+                    span,
+                },
+            ],
+            attributes: vec![],
+            invariants: vec![],
+            span,
+        };
+
+        let mut dual = mk_dual("AstNode", vec![ast::Item::Shape(nested_shape)]);
+        let generated = elaborate_dual(&mut dual);
+        assert!(generated.is_none());
+
+        let encode = find_forge(&dual.items, "encode").expect("derived encode");
+        let decode = find_forge(&dual.items, "decode").expect("derived decode");
+        assert!(matches!(encode.ret_type, ast::Type::Prim(ref t) if t == "JsonValue"));
+        assert!(matches!(decode.ret_type, ast::Type::Cascade(_)));
+
+        let encode_body = encode.body.as_ref().expect("encode body");
+        let decode_body = decode.body.as_ref().expect("decode body");
+        // 1 let raw + 2 raw.set(...) calls = 3 stmts
+        assert_eq!(encode_body.stmts.len(), 3);
+        // 2 field decodes
+        assert_eq!(decode_body.stmts.len(), 2);
+
+        // Effectful encode + decode generates #[test] round-trip verification.
+        let mut eff_encode = encode.clone();
+        eff_encode.effects.push("io".to_string());
+        let mut eff_decode = decode.clone();
+        eff_decode.effects.push("io".to_string());
+        eff_decode.effects.push("alloc".to_string());
+        let mut eff_dual = mk_dual(
+            "AstNode",
+            vec![ast::Item::Forge(eff_encode), ast::Item::Forge(eff_decode)],
+        );
+        let roundtrip_item =
+            elaborate_dual(&mut eff_dual).expect("effectful dual should emit round-trip test");
+        assert!(matches!(
+            roundtrip_item,
+            ast::Item::Forge(ref f) if f.name == "AstNode_test"
+        ));
     }
 }

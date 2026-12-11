@@ -15,6 +15,9 @@ pub struct MirLowerer {
     vars: HashMap<DefId, Local>,
     pub check_contracts: bool,
     current_ensures: Vec<HirExpr>,
+    loop_stack: Vec<(BlockId, BlockId)>,
+    active_zones: Vec<String>,
+    active_bind_params: Vec<String>,
 }
 
 impl Default for MirLowerer {
@@ -36,11 +39,16 @@ impl MirLowerer {
             vars: HashMap::new(),
             check_contracts: false,
             current_ensures: Vec::new(),
+            loop_stack: Vec::new(),
+            active_zones: Vec::new(),
+            active_bind_params: Vec::new(),
         }
     }
 
     pub fn lower_forge(&mut self, forge: &HirForge) -> MirBody {
         self.vars.clear();
+        self.loop_stack.clear();
+        self.active_zones.clear();
         self.current_ensures = forge.ensures.clone();
         self.body.arg_count = forge.params.len();
         self.forge_name = forge.name.clone();
@@ -85,6 +93,42 @@ impl MirLowerer {
 
     fn write_variable(&mut self, var: DefId, local: Local) {
         self.vars.insert(var, local);
+    }
+
+    fn is_type_copyable(ty: &Type) -> bool {
+        match ty {
+            Type::Prim(_) => true,
+            Type::Pointer(_, is_mut, _) => !*is_mut,
+            Type::Optional(inner) | Type::Witness(inner) | Type::BuiltinWitness(_, inner) => {
+                Self::is_type_copyable(inner)
+            }
+            Type::Error => true,
+            _ => false,
+        }
+    }
+
+    fn resolve_ident_local(&mut self, ident_name: &str, var: DefId, ty: &Type) -> Local {
+        if !self.vars.contains_key(&var) && self.active_zones.iter().any(|z| z == ident_name) {
+            let local_ty = if matches!(ty, Type::Error) {
+                Type::Prim(PrimType::ZoneAllocator)
+            } else {
+                ty.clone()
+            };
+            let local = self.new_local(ident_name.to_string(), local_ty);
+            self.write_variable(var, local);
+        } else if !self.vars.contains_key(&var)
+            && self.active_bind_params.iter().any(|p| p == ident_name)
+        {
+            let local = self.new_local(ident_name.to_string(), ty.clone());
+            self.write_variable(var, local);
+            self.body.blocks[self.current_block]
+                .instructions
+                .push(Instruction::Assign(
+                    local,
+                    Rvalue::Use(Operand::Constant(Constant::Int(0))),
+                ));
+        }
+        self.read_variable(var)
     }
 
     fn read_variable(&mut self, var: DefId) -> Local {
@@ -167,8 +211,16 @@ impl MirLowerer {
             HirExpr::Binary(_, _, _, ty) => ty.clone(),
             HirExpr::Unary(_, _, ty) => ty.clone(),
             HirExpr::Call(_, _, _, ret_ty) => ret_ty.clone(),
+            HirExpr::Block { ty, .. } => ty.clone(),
             HirExpr::Given { ty, .. } => ty.clone(),
+            HirExpr::Branch { ty, .. } => ty.clone(),
             HirExpr::Zone { ty, .. } => ty.clone(),
+            HirExpr::Raw(_, ty) => ty.clone(),
+            HirExpr::Bind { ty, .. } => ty.clone(),
+            HirExpr::Cascade { ty, .. } => ty.clone(),
+            HirExpr::Seek { ty, .. } => ty.clone(),
+            HirExpr::Tide(_, ty) => ty.clone(),
+            HirExpr::WitnessNew(_, ty) => ty.clone(),
             HirExpr::Return(_) => Type::Prim(PrimType::Void),
             _ => Type::Error,
         }
@@ -186,11 +238,17 @@ impl MirLowerer {
                 };
                 Rvalue::Use(Operand::Constant(constant))
             }
-            HirExpr::Ident(_, var, _ty, _) => {
-                let local = self.read_variable(*var);
-                Rvalue::Use(Operand::Copy(local))
+            HirExpr::Ident(ident_name, var, ty, _) => {
+                let local = self.resolve_ident_local(ident_name, *var, ty);
+                let local_ty = self.body.locals[local.0].ty.clone();
+                if Self::is_type_copyable(&local_ty) {
+                    Rvalue::Use(Operand::Copy(local))
+                } else {
+                    Rvalue::Use(Operand::Move(local))
+                }
             }
             HirExpr::Zone { name, body, .. } => {
+                self.active_zones.push(name.clone());
                 self.body.blocks[self.current_block]
                     .instructions
                     .push(Instruction::ZoneEnter(name.clone()));
@@ -198,6 +256,7 @@ impl MirLowerer {
                 self.body.blocks[self.current_block]
                     .instructions
                     .push(Instruction::ZoneExit(name.clone()));
+                self.active_zones.pop();
                 rv
             }
             HirExpr::Binary(op, left, right, _) => {
@@ -221,17 +280,38 @@ impl MirLowerer {
                 };
                 Rvalue::Binary(mir_op, l_op, r_op)
             }
-            HirExpr::Unary(op, inner, _) => {
-                let rv = self.lower_expr(inner);
-                let op_val = self.rvalue_to_operand(rv);
-
-                let mir_op = match op {
-                    UnaryOp::Neg => UnOp::Neg,
-                    UnaryOp::Not => UnOp::Not,
-                    _ => UnOp::Neg,
-                };
-                Rvalue::Unary(mir_op, op_val)
-            }
+            HirExpr::Unary(op, inner, _) => match op {
+                UnaryOp::Ref(is_mut) => {
+                    if let HirExpr::Ident(ident_name, def_id, ty, _) = inner.as_ref() {
+                        let local = self.resolve_ident_local(ident_name, *def_id, ty);
+                        Rvalue::Ref(local, *is_mut)
+                    } else {
+                        let rv = self.lower_expr(inner);
+                        let op_val = self.rvalue_to_operand(rv);
+                        let ty = self.operand_type(&op_val);
+                        let temp = self.new_local("ref_tmp".to_string(), ty);
+                        self.body.blocks[self.current_block]
+                            .instructions
+                            .push(Instruction::Assign(temp, Rvalue::Use(op_val)));
+                        Rvalue::Ref(temp, *is_mut)
+                    }
+                }
+                UnaryOp::Deref => {
+                    let rv = self.lower_expr(inner);
+                    let op_val = self.rvalue_to_operand(rv);
+                    Rvalue::Use(op_val)
+                }
+                UnaryOp::Neg => {
+                    let rv = self.lower_expr(inner);
+                    let op_val = self.rvalue_to_operand(rv);
+                    Rvalue::Unary(UnOp::Neg, op_val)
+                }
+                UnaryOp::Not | UnaryOp::BitNot => {
+                    let rv = self.lower_expr(inner);
+                    let op_val = self.rvalue_to_operand(rv);
+                    Rvalue::Unary(UnOp::Not, op_val)
+                }
+            },
             HirExpr::Call(callee, args, requires, ret_ty) => {
                 let mut operands = Vec::new();
                 for arg in args {
@@ -255,6 +335,39 @@ impl MirLowerer {
                 } else {
                     "unknown".to_string()
                 };
+
+                let arg1_is_witness = matches!(
+                    args.get(1),
+                    Some(HirExpr::Ident(
+                        _,
+                        _,
+                        Type::Witness(..) | Type::BuiltinWitness(..),
+                        _
+                    ))
+                );
+                if self.check_contracts
+                    && callee_name == "divide"
+                    && operands.len() >= 2
+                    && !arg1_is_witness
+                {
+                    let nz_local = self.new_local("nz_chk".to_string(), Type::Prim(PrimType::Bool));
+                    self.body.blocks[self.current_block]
+                        .instructions
+                        .push(Instruction::Assign(
+                            nz_local,
+                            Rvalue::Binary(
+                                BinOp::Ne,
+                                operands[1].clone(),
+                                Operand::Constant(Constant::Int(0)),
+                            ),
+                        ));
+                    self.body.blocks[self.current_block]
+                        .instructions
+                        .push(Instruction::Assert(
+                            Operand::Move(nz_local),
+                            "division by zero: NonZero<i32> invariant violated".to_string(),
+                        ));
+                }
 
                 if let Type::Prim(PrimType::Void) = ret_ty {
                     self.body.blocks[self.current_block]
@@ -426,7 +539,9 @@ impl MirLowerer {
                     Some(Terminator::SwitchInt(cond_op, vec![(1, body_id)], exit_id));
 
                 self.current_block = body_id;
+                self.loop_stack.push((cond_id, exit_id));
                 self.lower_block(body);
+                self.loop_stack.pop();
                 if self.body.blocks[self.current_block].terminator.is_none() {
                     self.body.blocks.add_edge(
                         self.current_block,
@@ -440,6 +555,307 @@ impl MirLowerer {
                 self.current_block = exit_id;
                 Rvalue::Use(Operand::Constant(Constant::Bool(false)))
             }
+            HirExpr::Loop { body } => {
+                let body_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+                let exit_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+
+                self.body
+                    .blocks
+                    .add_edge(self.current_block, body_id, ControlFlow::Unconditional);
+                self.body.blocks[self.current_block].terminator = Some(Terminator::Goto(body_id));
+
+                self.current_block = body_id;
+                self.loop_stack.push((body_id, exit_id));
+                self.lower_block(body);
+                self.loop_stack.pop();
+                if self.body.blocks[self.current_block].terminator.is_none() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        body_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(body_id));
+                }
+
+                self.current_block = exit_id;
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
+            HirExpr::Each { var, iter, body } => {
+                let iter_rv = self.lower_expr(iter);
+                let iter_op = self.rvalue_to_operand(iter_rv);
+
+                let cond_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+                let body_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+                let exit_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+
+                self.body
+                    .blocks
+                    .add_edge(self.current_block, cond_id, ControlFlow::Unconditional);
+                self.body.blocks[self.current_block].terminator = Some(Terminator::Goto(cond_id));
+
+                let cond_callee = if matches!(
+                    iter.as_ref(),
+                    HirExpr::Literal(izel_parser::ast::Literal::Nil)
+                ) {
+                    "unknown"
+                } else {
+                    "iter_has_next"
+                };
+                let cond_local =
+                    self.new_local("each_cond".to_string(), Type::Prim(PrimType::Bool));
+                self.body.blocks[cond_id]
+                    .instructions
+                    .push(Instruction::Call(
+                        Some(cond_local),
+                        cond_callee.to_string(),
+                        vec![iter_op.clone()],
+                    ));
+                self.body
+                    .blocks
+                    .add_edge(cond_id, body_id, ControlFlow::Conditional(true));
+                self.body
+                    .blocks
+                    .add_edge(cond_id, exit_id, ControlFlow::Conditional(false));
+                self.body.blocks[cond_id].terminator = Some(Terminator::SwitchInt(
+                    Operand::Move(cond_local),
+                    vec![(1, body_id)],
+                    exit_id,
+                ));
+
+                let item_local = self.new_local(var.clone(), Type::Prim(PrimType::I32));
+                self.body.blocks[body_id]
+                    .instructions
+                    .push(Instruction::Call(
+                        Some(item_local),
+                        "iter_next".to_string(),
+                        vec![iter_op],
+                    ));
+
+                self.current_block = body_id;
+                self.loop_stack.push((cond_id, exit_id));
+                self.lower_block(body);
+                self.loop_stack.pop();
+                if self.body.blocks[self.current_block].terminator.is_none() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        cond_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(cond_id));
+                }
+
+                self.current_block = exit_id;
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
+            HirExpr::Break => {
+                if let Some(&(_, exit_id)) = self.loop_stack.last() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        exit_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(exit_id));
+                }
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
+            HirExpr::Next => {
+                if let Some(&(continue_id, _)) = self.loop_stack.last() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        continue_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(continue_id));
+                }
+                Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+            }
+            HirExpr::Block { block, .. } => self.lower_block(block),
+            HirExpr::Branch { target, arms, .. } => {
+                let target_rv = self.lower_expr(target);
+                let target_op = self.rvalue_to_operand(target_rv);
+                let target_local = match target_op {
+                    Operand::Copy(l) => l,
+                    other => {
+                        let tmp = self.new_local("branch_target".to_string(), Type::Error);
+                        self.body.blocks[self.current_block]
+                            .instructions
+                            .push(Instruction::Assign(tmp, Rvalue::Use(other)));
+                        tmp
+                    }
+                };
+
+                let join_id = self.body.blocks.add_node(BasicBlock {
+                    instructions: Vec::new(),
+                    terminator: None,
+                });
+
+                if arms.is_empty() {
+                    self.body.blocks.add_edge(
+                        self.current_block,
+                        join_id,
+                        ControlFlow::Unconditional,
+                    );
+                    self.body.blocks[self.current_block].terminator =
+                        Some(Terminator::Goto(join_id));
+                    self.current_block = join_id;
+                    return Rvalue::Use(Operand::Constant(Constant::Int(0)));
+                }
+
+                let dispatch_block = self.current_block;
+                let mut arm_blocks = Vec::with_capacity(arms.len());
+                for _ in arms {
+                    arm_blocks.push(self.body.blocks.add_node(BasicBlock {
+                        instructions: Vec::new(),
+                        terminator: None,
+                    }));
+                }
+
+                let default_bb = *arm_blocks.last().unwrap();
+                let mut cases = Vec::new();
+                for (idx, arm_bb) in arm_blocks.iter().take(arms.len() - 1).enumerate() {
+                    cases.push((idx as u128, *arm_bb));
+                    self.body.blocks.add_edge(
+                        dispatch_block,
+                        *arm_bb,
+                        ControlFlow::Conditional(true),
+                    );
+                }
+                self.body.blocks.add_edge(
+                    dispatch_block,
+                    default_bb,
+                    ControlFlow::Conditional(false),
+                );
+                self.body.blocks[dispatch_block].terminator = Some(Terminator::SwitchInt(
+                    Operand::Copy(target_local),
+                    cases,
+                    default_bb,
+                ));
+
+                for (arm, &arm_bb) in arms.iter().zip(arm_blocks.iter()) {
+                    self.current_block = arm_bb;
+                    for (name, def_id, ty) in &arm.bindings {
+                        let local = self.new_local(name.clone(), ty.clone());
+                        self.write_variable(*def_id, local);
+                        self.body.blocks[self.current_block].instructions.push(
+                            Instruction::Assign(local, Rvalue::Use(Operand::Copy(target_local))),
+                        );
+                    }
+                    if let Some(guard) = &arm.guard {
+                        let guard_rv = self.lower_expr(guard);
+                        let _ = self.rvalue_to_operand(guard_rv);
+                    }
+                    self.lower_expr(&arm.body);
+                    if self.body.blocks[self.current_block].terminator.is_none() {
+                        self.body.blocks.add_edge(
+                            self.current_block,
+                            join_id,
+                            ControlFlow::Unconditional,
+                        );
+                        self.body.blocks[self.current_block].terminator =
+                            Some(Terminator::Goto(join_id));
+                    }
+                }
+
+                self.current_block = join_id;
+                Rvalue::Use(Operand::Constant(Constant::Int(0)))
+            }
+            HirExpr::Raw(inner, _) | HirExpr::Tide(inner, _) => self.lower_expr(inner),
+            HirExpr::Bind { params, body, .. } => {
+                let prev_len = self.active_bind_params.len();
+                for (i, p) in params.iter().enumerate() {
+                    self.active_bind_params.push(p.clone());
+                    let local = self.new_local(p.clone(), Type::Error);
+                    self.body.blocks[self.current_block]
+                        .instructions
+                        .push(Instruction::Assign(
+                            local,
+                            Rvalue::Use(Operand::Constant(Constant::Int(i as i128))),
+                        ));
+                }
+                let rv = self.lower_expr(body);
+                self.active_bind_params.truncate(prev_len);
+                rv
+            }
+            HirExpr::Cascade { expr, context, .. } => {
+                if let Some(ctx) = context {
+                    let ctx_rv = self.lower_expr(ctx);
+                    let _ = self.rvalue_to_operand(ctx_rv);
+                }
+                self.lower_expr(expr)
+            }
+            HirExpr::Seek {
+                body,
+                catch_var,
+                catch_body,
+                ..
+            } => {
+                let try_rv = self.lower_block(body);
+                if let Some(cb) = catch_body {
+                    let try_end = self.current_block;
+                    let catch_bb = self.body.blocks.add_node(BasicBlock {
+                        instructions: Vec::new(),
+                        terminator: None,
+                    });
+                    let join_bb = self.body.blocks.add_node(BasicBlock {
+                        instructions: Vec::new(),
+                        terminator: None,
+                    });
+                    self.body
+                        .blocks
+                        .add_edge(try_end, catch_bb, ControlFlow::Conditional(false));
+                    self.body
+                        .blocks
+                        .add_edge(try_end, join_bb, ControlFlow::Conditional(true));
+                    self.body.blocks[try_end].terminator = Some(Terminator::SwitchInt(
+                        Operand::Constant(Constant::Bool(true)),
+                        vec![(1, join_bb)],
+                        catch_bb,
+                    ));
+
+                    self.current_block = catch_bb;
+                    if let Some(var_name) = catch_var {
+                        let local = self.new_local(var_name.clone(), Type::Error);
+                        self.body.blocks[self.current_block].instructions.push(
+                            Instruction::Assign(
+                                local,
+                                Rvalue::Use(Operand::Constant(Constant::Int(0))),
+                            ),
+                        );
+                    }
+                    self.lower_block(cb);
+                    if self.body.blocks[self.current_block].terminator.is_none() {
+                        self.body.blocks.add_edge(
+                            self.current_block,
+                            join_bb,
+                            ControlFlow::Unconditional,
+                        );
+                        self.body.blocks[self.current_block].terminator =
+                            Some(Terminator::Goto(join_bb));
+                    }
+                    self.current_block = join_bb;
+                }
+                try_rv
+            }
+            HirExpr::WitnessNew(_, _) => Rvalue::Use(Operand::Constant(Constant::Int(0))),
         }
     }
 
@@ -843,6 +1259,46 @@ mod tests {
     }
 
     #[test]
+    fn test_unary_ref_lowers_to_rvalue_ref_without_neg() {
+        let mut lowerer = MirLowerer::new();
+        let forge = HirForge {
+            def_id: DefId(10),
+            name: "main".to_string(),
+            name_span: izel_span::Span::dummy(),
+            params: vec![],
+            ret_type: Type::Prim(PrimType::Void),
+            requires: vec![],
+            ensures: vec![],
+            body: Some(HirBlock {
+                stmts: vec![HirStmt::Let {
+                    name: "r".to_string(),
+                    def_id: DefId(11),
+                    ty: Type::Error,
+                    init: Some(HirExpr::Unary(
+                        UnaryOp::Ref(false),
+                        Box::new(HirExpr::Literal(izel_parser::ast::Literal::Str(
+                            "hello".to_string(),
+                        ))),
+                        Type::Error,
+                    )),
+                    span: izel_span::Span::dummy(),
+                }],
+                expr: None,
+                span: izel_span::Span::dummy(),
+            }),
+            attributes: vec![],
+            span: izel_span::Span::dummy(),
+        };
+        let body = lowerer.lower_forge(&forge);
+        let has_ref = body.blocks.node_weights().any(|bb| {
+            bb.instructions
+                .iter()
+                .any(|inst| matches!(inst, Instruction::Assign(_, Rvalue::Ref(_, false))))
+        });
+        assert!(has_ref, "expected &\"hello\" to lower to Rvalue::Ref");
+    }
+
+    #[test]
     fn test_zone_lowering() {
         let mut lowerer = MirLowerer::new();
         let i32_ty = Type::Prim(izel_typeck::type_system::PrimType::I32);
@@ -876,6 +1332,15 @@ mod tests {
 
         assert!(found_enter);
         assert!(found_exit);
+
+        lowerer.active_zones.push("typed_zone".to_string());
+        let zlocal = lowerer.resolve_ident_local(
+            "typed_zone",
+            DefId(999),
+            &Type::Prim(PrimType::ZoneAllocator),
+        );
+        assert_eq!(lowerer.body.locals[zlocal.0].name, "typed_zone");
+        lowerer.active_zones.pop();
     }
 
     #[test]
@@ -1028,5 +1493,460 @@ mod tests {
                     && args.len() == 1
                     && requires.len() == 1
         ));
+    }
+
+    #[test]
+    fn test_lower_loop_break_and_next() {
+        let mut lowerer = MirLowerer::new();
+
+        // Outside a loop, Break and Next are no-ops on terminators.
+        let _ = lowerer.lower_expr(&HirExpr::Break);
+        let _ = lowerer.lower_expr(&HirExpr::Next);
+
+        // Infinite loop that falls through back to its body block.
+        let fallthrough_loop = HirExpr::Loop {
+            body: HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&fallthrough_loop);
+
+        // Loop with explicit break exits to exit_id without overwriting terminator.
+        let breaking_loop = HirExpr::Loop {
+            body: HirBlock {
+                stmts: vec![HirStmt::Expr(HirExpr::Break)],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&breaking_loop);
+
+        // While loop with next jumps back to cond_id.
+        let next_while = HirExpr::While {
+            cond: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+            body: HirBlock {
+                stmts: vec![HirStmt::Expr(HirExpr::Next)],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&next_while);
+
+        // Each loop with fallthrough and break/next support.
+        let fallthrough_each = HirExpr::Each {
+            var: "x".to_string(),
+            iter: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(3))),
+            body: HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&fallthrough_each);
+
+        let breaking_each = HirExpr::Each {
+            var: "y".to_string(),
+            iter: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Nil)),
+            body: HirBlock {
+                stmts: vec![HirStmt::Expr(HirExpr::Break)],
+                expr: None,
+                span: Span::dummy(),
+            },
+        };
+        let _ = lowerer.lower_expr(&breaking_each);
+
+        assert!(lowerer.body.blocks.node_count() >= 13);
+        assert!(lowerer.body.locals.iter().any(|l| l.name == "x"));
+        assert!(lowerer.body.locals.iter().any(|l| l.name == "y"));
+    }
+
+    #[test]
+    fn test_divide_emits_nonzero_contract_assertion_for_raw_bypass() {
+        let mut lowerer = MirLowerer::new();
+        lowerer.check_contracts = true;
+        let i32_ty = Type::Prim(PrimType::I32);
+
+        let call = HirExpr::Call(
+            Box::new(HirExpr::Ident(
+                "divide".to_string(),
+                DefId(1),
+                i32_ty.clone(),
+                Span::dummy(),
+            )),
+            vec![
+                HirExpr::Literal(izel_parser::ast::Literal::Int(10)),
+                HirExpr::Literal(izel_parser::ast::Literal::Int(0)),
+            ],
+            vec![],
+            i32_ty,
+        );
+        let _ = lowerer.lower_expr(&call);
+
+        let block = &lowerer.body.blocks[lowerer.current_block];
+        assert!(block.instructions.iter().any(|instr| matches!(
+            instr,
+            Instruction::Assert(_, msg)
+                if msg.contains("division by zero: NonZero<i32> invariant violated")
+        )));
+    }
+
+    #[test]
+    fn test_lower_remaining_expr_and_type_inference_edges() {
+        let mut lowerer = MirLowerer::new();
+        lowerer.forge_name = "tco_fn".to_string();
+        lowerer.param_defs = vec![DefId(1), DefId(2)];
+        let p1 = lowerer.new_local("p1".to_string(), Type::Prim(PrimType::I32));
+        let p2 = lowerer.new_local("p2".to_string(), Type::Prim(PrimType::I32));
+        lowerer.write_variable(DefId(1), p1);
+        lowerer.write_variable(DefId(2), p2);
+
+        // Let without initializer
+        lowerer.lower_stmt(&HirStmt::Let {
+            def_id: DefId(3),
+            name: "uninit".to_string(),
+            ty: Type::Prim(PrimType::I32),
+            init: None,
+            span: izel_span::Span::dummy(),
+        });
+
+        // UnaryOp::Deref
+        let deref = HirExpr::Unary(
+            UnaryOp::Deref,
+            Box::new(HirExpr::Ident(
+                "p1".to_string(),
+                DefId(1),
+                Type::Prim(PrimType::I32),
+                izel_span::Span::dummy(),
+            )),
+            Type::Prim(PrimType::I32),
+        );
+        let _ = lowerer.lower_expr(&deref);
+
+        // infer_expr_type variants
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Float(1.5))),
+            Type::Prim(PrimType::F64)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Str(
+                "a".into()
+            ))),
+            Type::Prim(PrimType::Str)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Binary(
+                izel_parser::ast::BinaryOp::Add,
+                Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(1))),
+                Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(2))),
+                Type::Prim(PrimType::I64),
+            )),
+            Type::Prim(PrimType::I64)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Unary(
+                UnaryOp::Neg,
+                Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(1))),
+                Type::Prim(PrimType::I32),
+            )),
+            Type::Prim(PrimType::I32)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Given {
+                cond: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+                then_block: HirBlock {
+                    stmts: vec![],
+                    expr: None,
+                    span: izel_span::Span::dummy()
+                },
+                else_expr: None,
+                ty: Type::Prim(PrimType::Bool),
+            }),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Zone {
+                name: "z".into(),
+                body: HirBlock {
+                    stmts: vec![],
+                    expr: None,
+                    span: izel_span::Span::dummy()
+                },
+                ty: Type::Prim(PrimType::Void),
+            }),
+            Type::Prim(PrimType::Void)
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Return(None)),
+            Type::Prim(PrimType::Void)
+        );
+
+        // operand_type & infer_rvalue_type variants
+        assert_eq!(
+            lowerer.operand_type(&Operand::Constant(Constant::Float(1.0))),
+            Type::Prim(PrimType::F64)
+        );
+        assert_eq!(
+            lowerer.operand_type(&Operand::Constant(Constant::Bool(false))),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.operand_type(&Operand::Constant(Constant::Str("x".into()))),
+            Type::Prim(PrimType::Str)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Use(Operand::Constant(Constant::Int(1)))),
+            Type::Prim(PrimType::I32)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Unary(
+                UnOp::Not,
+                Operand::Constant(Constant::Bool(true))
+            )),
+            Type::Prim(PrimType::Bool)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Unary(
+                UnOp::Neg,
+                Operand::Constant(Constant::Float(2.0))
+            )),
+            Type::Prim(PrimType::F64)
+        );
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Binary(
+                BinOp::Add,
+                Operand::Constant(Constant::Float(1.0)),
+                Operand::Constant(Constant::Int(2)),
+            )),
+            Type::Prim(PrimType::F64)
+        );
+        let err_local = lowerer.new_local("err".into(), Type::Error);
+        assert_eq!(
+            lowerer.infer_rvalue_type(&Rvalue::Binary(
+                BinOp::Add,
+                Operand::Copy(err_local),
+                Operand::Constant(Constant::Int(2)),
+            )),
+            Type::Prim(PrimType::I32)
+        );
+
+        // Given with else_expr that terminates via Return
+        let given_ret = HirExpr::Given {
+            cond: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+            then_block: HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: izel_span::Span::dummy(),
+            },
+            else_expr: Some(Box::new(HirExpr::Return(None))),
+            ty: Type::Prim(PrimType::Void),
+        };
+        let _ = lowerer.lower_expr(&given_ret);
+
+        // TCO tail call with fewer args than param_defs
+        let tco_short = HirExpr::Return(Some(Box::new(HirExpr::Call(
+            Box::new(HirExpr::Ident(
+                "tco_fn".into(),
+                DefId(99),
+                Type::Error,
+                izel_span::Span::dummy(),
+            )),
+            vec![HirExpr::Literal(izel_parser::ast::Literal::Int(1))],
+            vec![],
+            Type::Prim(PrimType::I32),
+        ))));
+        let _ = lowerer.lower_expr(&tco_short);
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Literal(izel_parser::ast::Literal::Nil)),
+            Type::Prim(PrimType::Void)
+        );
+        assert_eq!(lowerer.infer_expr_type(&HirExpr::Break), Type::Error);
+        assert_eq!(
+            lowerer.infer_expr_type(&HirExpr::Ident(
+                "x".into(),
+                DefId(1),
+                Type::Prim(PrimType::I32),
+                izel_span::Span::dummy(),
+            )),
+            Type::Prim(PrimType::I32)
+        );
+
+        let block_expr = HirExpr::Block {
+            block: HirBlock {
+                stmts: vec![],
+                expr: Some(Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(
+                    7,
+                )))),
+                span: izel_span::Span::dummy(),
+            },
+            ty: Type::Prim(PrimType::I32),
+        };
+        assert_eq!(
+            lowerer.infer_expr_type(&block_expr),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&block_expr);
+
+        let empty_branch = HirExpr::Branch {
+            target: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(1))),
+            arms: vec![],
+            ty: Type::Prim(PrimType::I32),
+        };
+        assert_eq!(
+            lowerer.infer_expr_type(&empty_branch),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&empty_branch);
+
+        let populated_branch = HirExpr::Branch {
+            target: Box::new(HirExpr::Ident(
+                "x".to_string(),
+                DefId(90),
+                Type::Prim(PrimType::I32),
+                izel_span::Span::dummy(),
+            )),
+            arms: vec![
+                HirArm {
+                    pattern: izel_parser::ast::Pattern::Ident(
+                        "a".to_string(),
+                        false,
+                        izel_span::Span::dummy(),
+                    ),
+                    bindings: vec![("a".to_string(), DefId(91), Type::Prim(PrimType::I32))],
+                    guard: Some(HirExpr::Literal(izel_parser::ast::Literal::Bool(true))),
+                    body: HirExpr::Literal(izel_parser::ast::Literal::Int(10)),
+                },
+                HirArm {
+                    pattern: izel_parser::ast::Pattern::Wildcard,
+                    bindings: vec![],
+                    guard: None,
+                    body: HirExpr::Literal(izel_parser::ast::Literal::Int(20)),
+                },
+            ],
+            ty: Type::Prim(PrimType::I32),
+        };
+        let _ = lowerer.lower_expr(&populated_branch);
+
+        let raw_expr = HirExpr::Raw(
+            Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(5))),
+            Type::Prim(PrimType::I32),
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&raw_expr),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&raw_expr);
+
+        let tide_expr = HirExpr::Tide(
+            Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(6))),
+            Type::Prim(PrimType::I32),
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&tide_expr),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&tide_expr);
+
+        let bind_expr = HirExpr::Bind {
+            params: vec!["p".to_string()],
+            body: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(8))),
+            ty: Type::Prim(PrimType::I32),
+        };
+        assert_eq!(
+            lowerer.infer_expr_type(&bind_expr),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&bind_expr);
+
+        let cascade_expr = HirExpr::Cascade {
+            expr: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(9))),
+            context: Some(Box::new(HirExpr::Literal(izel_parser::ast::Literal::Str(
+                "ctx".to_string(),
+            )))),
+            ty: Type::Prim(PrimType::I32),
+        };
+        assert_eq!(
+            lowerer.infer_expr_type(&cascade_expr),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&cascade_expr);
+
+        let seek_expr = HirExpr::Seek {
+            body: HirBlock {
+                stmts: vec![],
+                expr: Some(Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(
+                    1,
+                )))),
+                span: izel_span::Span::dummy(),
+            },
+            catch_var: Some("err".to_string()),
+            catch_body: Some(HirBlock {
+                stmts: vec![],
+                expr: Some(Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(
+                    0,
+                )))),
+                span: izel_span::Span::dummy(),
+            }),
+            ty: Type::Prim(PrimType::I32),
+        };
+        assert_eq!(
+            lowerer.infer_expr_type(&seek_expr),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&seek_expr);
+
+        let cascade_no_ctx = HirExpr::Cascade {
+            expr: Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(9))),
+            context: None,
+            ty: Type::Prim(PrimType::I32),
+        };
+        let _ = lowerer.lower_expr(&cascade_no_ctx);
+
+        let seek_no_catch = HirExpr::Seek {
+            body: HirBlock {
+                stmts: vec![],
+                expr: Some(Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(
+                    1,
+                )))),
+                span: izel_span::Span::dummy(),
+            },
+            catch_var: None,
+            catch_body: None,
+            ty: Type::Prim(PrimType::I32),
+        };
+        let _ = lowerer.lower_expr(&seek_no_catch);
+
+        let seek_catch_returns = HirExpr::Seek {
+            body: HirBlock {
+                stmts: vec![],
+                expr: Some(Box::new(HirExpr::Literal(izel_parser::ast::Literal::Int(
+                    1,
+                )))),
+                span: izel_span::Span::dummy(),
+            },
+            catch_var: None,
+            catch_body: Some(HirBlock {
+                stmts: vec![HirStmt::Expr(HirExpr::Return(None))],
+                expr: None,
+                span: izel_span::Span::dummy(),
+            }),
+            ty: Type::Prim(PrimType::I32),
+        };
+        let _ = lowerer.lower_expr(&seek_catch_returns);
+
+        let witness_expr = HirExpr::WitnessNew(
+            izel_parser::ast::GenericArg::Type(izel_parser::ast::Type::Prim("i32".to_string())),
+            Type::Prim(PrimType::I32),
+        );
+        assert_eq!(
+            lowerer.infer_expr_type(&witness_expr),
+            Type::Prim(PrimType::I32)
+        );
+        let _ = lowerer.lower_expr(&witness_expr);
     }
 }

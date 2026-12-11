@@ -336,3 +336,15 @@ forge main() {
     assert!(contains_kind(&root, NodeKind::CascadeExpr));
     assert!(count_token_kind(&root, TokenKind::Catch) >= 1);
 }
+
+#[test]
+fn parses_contextual_keywords_as_member_names() {
+    let source = r#"
+forge main() {
+    let a = it.next()
+    let b = it?.next
+}
+"#;
+    let root = parse_source(source);
+    assert_eq!(count_token_kind(&root, TokenKind::Next), 2);
+}

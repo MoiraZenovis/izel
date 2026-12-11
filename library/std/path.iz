@@ -7,3 +7,23 @@ shape Path {
 shape PathBuf {
     inner: str,
 }
+
+impl Path {
+    forge new(s: str) -> Path
+    forge join(&self, segment: str) -> PathBuf
+    forge parent(&self) -> ?Path
+    forge file_name(&self) -> ?str
+    forge extension(&self) -> ?str
+    forge exists(&self) -> bool !io
+    forge is_file(&self) -> bool !io
+    forge is_dir(&self) -> bool !io
+    forge to_str(&self) -> ?str
+}
+
+impl PathBuf {
+    forge new() -> PathBuf
+    forge from(s: str) -> PathBuf
+    forge push(&~self, segment: str)
+    forge pop(&~self) -> bool
+    forge as_path(&self) -> Path
+}

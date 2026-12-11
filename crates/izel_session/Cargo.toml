@@ -7,10 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-izel_span = { workspace = true }
-izel_diagnostics = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [features]
-serde = ["dep:serde", "izel_span/serde"]
+serde = ["dep:serde"]

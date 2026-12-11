@@ -146,7 +146,7 @@ Izel is not merely "another systems language." Below is a comparison of its nove
 
 **6. Composition, not inheritance.** `weave` (trait/interface) + implementation is the primary mechanism for polymorphism. Deep class hierarchies are an antipattern in Izel.
 
-**7. The pipeline is a first-class construct.** Data transformations are expressed as pipelines using `|>`. Current compiler builds preserve pipeline semantics and lower chains as regular call composition; the dedicated fusion pass is scaffolded and under active implementation.
+**7. The pipeline is a first-class construct.** Data transformations are expressed as pipelines using `|>`. The compiler lowers chained `|>` pipelines and runs the `PipelineFusion` MIR pass (`izel_mir::optim::PipelineFusion`) during compilation.
 
 **8. Compile time is powerful time.** Anything that can be resolved at compile time should be. `echo` blocks, `@requires`/`@ensures`, `Witness` types, and constant evaluation push work from runtime to compile time wherever possible.
 
@@ -813,7 +813,7 @@ each i in 0..10 { ... }
 }
 ```
 
-Runtime note: `while` loops are covered by runtime integration tests. Broader `loop`/`each` and `break`/`next` lowering remains under active expansion.
+Runtime note: `while`, `loop`, `each`, `break`, and `next` are lowered across HIR and MIR and covered by MIR and runtime tests.
 
 ### 12.3 `break`, `next` (continue)
 
@@ -857,7 +857,7 @@ forge make_adder(n: i32) -> bind(i32) -> i32 {
 
 ## 14. Iterators & Pipelines
 
-Izel's `|>` pipeline operator and iterator combinators are a primary programming model. Current compiler builds lower chained pipelines as regular call composition; the dedicated fusion pass is scaffolded and under active implementation.
+Izel's `|>` pipeline operator and iterator combinators are a primary programming model. The compiler lowers chained `|>` pipelines and runs the `PipelineFusion` MIR pass (`izel_mir::optim::PipelineFusion`) during compilation.
 
 ### 14.1 The `|>` Operator
 
@@ -1638,14 +1638,14 @@ Desugars the following constructs into their canonical AST forms:
 
 | Pass | Description |
 |------|-------------|
-| Constant Folding | `izel_opt` pass scaffolded (currently no-op) |
+| Constant Folding | Implemented in `izel_mir::optim::ConstFold` (wired in `izel_driver`) and covered by tests |
 | Constant Propagation | Planned (not implemented in current pass pipeline) |
-| Dead Code Elimination | Implemented in `izel_mir::optim::Dce` and covered by tests |
+| Dead Code Elimination | Implemented in `izel_mir::optim::Dce` (wired in `izel_driver`) and covered by tests |
 | Dead Store Elimination | Partial via DCE assignment sweep; dedicated DSE pass pending |
-| Inlining | `izel_opt` pass scaffolded (currently no-op) |
-| Loop Invariant Code Motion | `izel_opt` pass scaffolded (currently no-op) |
-| Tail Call Optimization | Implemented during MIR lowering for self-tail calls; dedicated pass pending |
-| Pipeline Fusion | `izel_opt` pass scaffolded (currently no-op) |
+| Inlining | Implemented in `izel_mir::optim::Inline` and covered by tests |
+| Loop Invariant Code Motion | Implemented in `izel_mir::optim::Licm` (wired in `izel_driver`) and covered by tests |
+| Tail Call Optimization | Implemented during MIR lowering for self-tail calls and covered by tests |
+| Pipeline Fusion | Implemented in `izel_mir::optim::PipelineFusion` (wired in `izel_driver`) and covered by tests |
 | Escape Analysis | `izel_opt` pass scaffolded (currently no-op) |
 | Effect Optimization | Planned (not yet wired as a transformation pass) |
 | SROA | `izel_opt` pass scaffolded (currently no-op) |
@@ -1939,7 +1939,7 @@ path = "src/main.iz"
 | References | Available across open/workspace `.iz` documents with declaration filtering |
 | Rename | Prepare/rename endpoints apply workspace edits across matching open/workspace `.iz` documents |
 | Code Actions | Quick fix placeholders and source format action are available |
-| Inlay Hints | Placeholder type hints are available for unannotated `let` bindings |
+| Inlay Hints | Resolver/type-checker inferred type hints are shown for unannotated `let` bindings (with `:?` fallback) |
 | Semantic Tokens | Full and range semantic tokens are available from lexer token categories |
 | Formatting | Whole-document and range formatting are available via `izel-fmt` |
 
@@ -2145,7 +2145,7 @@ izel/
 - [x] Duality types (`dual shape`) with round-trip verification
 - [x] `echo` compile-time blocks
 - [x] `|>` pipeline operator
-- [ ] Iterator fusion optimizer pass (scaffolded in `izel_opt`)
+- [x] Iterator fusion optimizer pass (`PipelineFusion` in `izel_mir::optim`)
 
 ### Phase 4 — Standard Library v0.1 (Months 13–15)
 
@@ -2164,7 +2164,7 @@ izel/
 - [x] `izel-doc`
 - [x] `izel-lint`
 - [x] Full `izel` package manager with `Izel.toml`
-- [ ] Cross-compilation support
+- [x] Cross-compilation target triple support (`--target`)
 - [x] `#[derive(...)]` and procedural macro system
 
 ### Phase 6 — Optimization & Hardening (Months 19–22)

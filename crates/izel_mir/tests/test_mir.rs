@@ -1,4 +1,4 @@
-use izel_mir::optim::{Dce, Licm, PipelineFusion};
+use izel_mir::optim::{ConstFold, Dce, Licm, PipelineFusion};
 use izel_mir::{BasicBlock, ControlFlow};
 use izel_mir::{
     BinOp, Constant, Instruction, Local, LocalData, MirBody, Operand, Rvalue, Terminator, UnOp,
@@ -248,4 +248,373 @@ fn dce_covers_binary_unary_ref_abort_and_unused_phi_paths() {
         .instructions
         .iter()
         .any(|instr| matches!(instr, Instruction::Phi(Local(4), _))));
+}
+
+#[test]
+fn pipeline_fusion_combines_consecutive_iterator_calls() {
+    let mut body = MirBody::new();
+    for idx in 0..4 {
+        body.locals.push(LocalData {
+            name: format!("v{idx}"),
+            ty: Type::Prim(PrimType::I32),
+        });
+    }
+
+    let entry = body.entry;
+    let block = body.blocks.node_weight_mut(entry).unwrap();
+    block.instructions.push(Instruction::Call(
+        Some(Local(1)),
+        "map".to_string(),
+        vec![Operand::Copy(Local(0)), Operand::Constant(Constant::Int(1))],
+    ));
+    block.instructions.push(Instruction::Call(
+        Some(Local(2)),
+        "filter".to_string(),
+        vec![Operand::Move(Local(1)), Operand::Constant(Constant::Int(2))],
+    ));
+    block.instructions.push(Instruction::Call(
+        Some(Local(3)),
+        "collect".to_string(),
+        vec![Operand::Copy(Local(2))],
+    ));
+    block.terminator = Some(Terminator::Return(Some(Operand::Move(Local(3)))));
+
+    PipelineFusion::run(&mut body);
+
+    let block = body.blocks.node_weight(entry).unwrap();
+    assert_eq!(block.instructions.len(), 1);
+    assert!(matches!(
+        &block.instructions[0],
+        Instruction::Call(Some(Local(3)), name, args)
+            if name == "map_filter_collect" && args.len() == 3
+    ));
+}
+
+#[test]
+fn licm_hoists_loop_invariant_assignments_to_preheader() {
+    let mut body = MirBody::new();
+    for idx in 0..4 {
+        body.locals.push(LocalData {
+            name: format!("l{idx}"),
+            ty: Type::Prim(PrimType::I32),
+        });
+    }
+
+    let entry = body.entry;
+    let header = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+    let loop_body = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+    let exit = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+
+    body.blocks
+        .add_edge(entry, header, ControlFlow::Unconditional);
+    body.blocks[entry].instructions.push(Instruction::Assign(
+        Local(0),
+        Rvalue::Use(Operand::Constant(Constant::Int(10))),
+    ));
+    body.blocks[entry].terminator = Some(Terminator::Goto(header));
+
+    body.blocks
+        .add_edge(header, loop_body, ControlFlow::Conditional(true));
+    body.blocks
+        .add_edge(header, exit, ControlFlow::Conditional(false));
+    body.blocks[header].terminator = Some(Terminator::SwitchInt(
+        Operand::Constant(Constant::Bool(true)),
+        vec![(1, loop_body)],
+        exit,
+    ));
+
+    body.blocks
+        .add_edge(loop_body, header, ControlFlow::Unconditional);
+    // Invariant assignment: depends only on Local(0) defined outside the loop.
+    body.blocks[loop_body]
+        .instructions
+        .push(Instruction::Assign(
+            Local(1),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Copy(Local(0)),
+                Operand::Constant(Constant::Int(5)),
+            ),
+        ));
+    // Variant assignment: depends on Local(2) which is defined inside the loop.
+    body.blocks[loop_body]
+        .instructions
+        .push(Instruction::Assign(
+            Local(2),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Copy(Local(2)),
+                Operand::Constant(Constant::Int(1)),
+            ),
+        ));
+    body.blocks[loop_body].terminator = Some(Terminator::Goto(header));
+    body.blocks[exit].terminator = Some(Terminator::Return(None));
+
+    Licm::run(&mut body);
+
+    assert!(body.blocks[entry]
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::Assign(Local(1), _))));
+    assert!(!body.blocks[loop_body]
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::Assign(Local(1), _))));
+    assert!(body.blocks[loop_body]
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::Assign(Local(2), _))));
+}
+
+#[test]
+fn tco_rewrites_recursive_self_tail_call_to_header_loop() {
+    use izel_hir::{HirBlock, HirExpr, HirForge, HirParam};
+    use izel_mir::lower::MirLowerer;
+    use izel_resolve::DefId;
+    use izel_span::Span;
+
+    let span = Span::dummy();
+    let i32_ty = Type::Prim(PrimType::I32);
+    let n_def = DefId(100);
+    let acc_def = DefId(101);
+
+    let forge = HirForge {
+        name: "countdown".to_string(),
+        name_span: span,
+        def_id: DefId(1),
+        params: vec![
+            HirParam {
+                name: "n".to_string(),
+                def_id: n_def,
+                ty: i32_ty.clone(),
+                default_value: None,
+                is_variadic: false,
+                span,
+            },
+            HirParam {
+                name: "acc".to_string(),
+                def_id: acc_def,
+                ty: i32_ty.clone(),
+                default_value: None,
+                is_variadic: false,
+                span,
+            },
+        ],
+        ret_type: i32_ty.clone(),
+        attributes: vec![],
+        body: Some(HirBlock {
+            stmts: vec![],
+            expr: Some(Box::new(HirExpr::Return(Some(Box::new(HirExpr::Call(
+                Box::new(HirExpr::Ident(
+                    "countdown".to_string(),
+                    DefId(1),
+                    i32_ty.clone(),
+                    span,
+                )),
+                vec![
+                    HirExpr::Ident("n".to_string(), n_def, i32_ty.clone(), span),
+                    HirExpr::Ident("acc".to_string(), acc_def, i32_ty, span),
+                ],
+                vec![],
+                Type::Prim(PrimType::I32),
+            )))))),
+            span,
+        }),
+        requires: vec![],
+        ensures: vec![],
+        span,
+    };
+
+    let mut lowerer = MirLowerer::new();
+    let mir = lowerer.lower_forge(&forge);
+
+    // Self-tail-call must be rewritten to Goto(entry) with zero Call instructions (O(1) stack).
+    let mut has_goto_entry = false;
+    let mut has_recursive_call = false;
+    for node in mir.blocks.node_indices() {
+        for instr in &mir.blocks[node].instructions {
+            if matches!(instr, Instruction::Call(_, name, _) if name == "countdown") {
+                has_recursive_call = true;
+            }
+        }
+        if matches!(mir.blocks[node].terminator, Some(Terminator::Goto(_))) {
+            has_goto_entry = true;
+        }
+    }
+    assert!(has_goto_entry, "tail call should jump back to entry header");
+    assert!(
+        !has_recursive_call,
+        "tail call should not emit a stack call"
+    );
+}
+
+#[test]
+fn const_fold_evaluates_integer_and_boolean_constants() {
+    let mut body = MirBody::new();
+    for idx in 0..4 {
+        body.locals.push(LocalData {
+            name: format!("c{idx}"),
+            ty: Type::Prim(PrimType::I32),
+        });
+    }
+
+    let entry = body.entry;
+    let block = body.blocks.node_weight_mut(entry).unwrap();
+    block.instructions.push(Instruction::Assign(
+        Local(0),
+        Rvalue::Binary(
+            BinOp::Add,
+            Operand::Constant(Constant::Int(2)),
+            Operand::Constant(Constant::Int(3)),
+        ),
+    ));
+    block.instructions.push(Instruction::Assign(
+        Local(1),
+        Rvalue::Binary(
+            BinOp::Div,
+            Operand::Constant(Constant::Int(10)),
+            Operand::Constant(Constant::Int(2)),
+        ),
+    ));
+    block.instructions.push(Instruction::Assign(
+        Local(2),
+        Rvalue::Unary(UnOp::Neg, Operand::Constant(Constant::Int(7))),
+    ));
+    block.instructions.push(Instruction::Assign(
+        Local(3),
+        Rvalue::Unary(UnOp::Not, Operand::Constant(Constant::Bool(false))),
+    ));
+
+    body.blocks[body.entry]
+        .instructions
+        .push(Instruction::Assign(
+            Local(0),
+            Rvalue::Binary(
+                BinOp::Div,
+                Operand::Constant(Constant::Int(6)),
+                Operand::Constant(Constant::Int(0)),
+            ),
+        ));
+    ConstFold::run(&mut body);
+
+    let instrs = &body.blocks[entry].instructions;
+    assert!(matches!(
+        instrs[0],
+        Instruction::Assign(Local(0), Rvalue::Use(Operand::Constant(Constant::Int(5))))
+    ));
+    assert!(matches!(
+        instrs[1],
+        Instruction::Assign(Local(1), Rvalue::Use(Operand::Constant(Constant::Int(5))))
+    ));
+    assert!(matches!(
+        instrs[2],
+        Instruction::Assign(Local(2), Rvalue::Use(Operand::Constant(Constant::Int(-7))))
+    ));
+    assert!(matches!(
+        instrs[3],
+        Instruction::Assign(
+            Local(3),
+            Rvalue::Use(Operand::Constant(Constant::Bool(true)))
+        )
+    ));
+}
+
+#[test]
+fn const_fold_covers_all_integer_binary_ops_and_licm_without_preheader() {
+    let mut body = MirBody::new();
+    let ops = [
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Eq,
+        BinOp::Ne,
+        BinOp::Lt,
+        BinOp::Le,
+        BinOp::Gt,
+        BinOp::Ge,
+    ];
+    for (idx, op) in ops.into_iter().enumerate() {
+        body.locals.push(LocalData {
+            name: format!("t{}", idx),
+            ty: Type::Prim(PrimType::I32),
+        });
+        body.blocks[body.entry]
+            .instructions
+            .push(Instruction::Assign(
+                Local(idx),
+                Rvalue::Binary(
+                    op,
+                    Operand::Constant(Constant::Int(6)),
+                    Operand::Constant(Constant::Int(3)),
+                ),
+            ));
+    }
+
+    // Loop directly on entry block (no preheader) so LICM exercises `preheader = None`.
+    let loop_body = body.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            Local(0),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Constant(Constant::Int(1)),
+                Operand::Constant(Constant::Int(2)),
+            ),
+        )],
+        terminator: Some(Terminator::Goto(body.entry)),
+    });
+    body.blocks
+        .add_edge(body.entry, loop_body, ControlFlow::Unconditional);
+    body.blocks
+        .add_edge(loop_body, body.entry, ControlFlow::Unconditional);
+    body.blocks[body.entry].terminator = Some(Terminator::Goto(loop_body));
+
+    body.blocks[body.entry]
+        .instructions
+        .push(Instruction::Assign(
+            Local(0),
+            Rvalue::Binary(
+                BinOp::Div,
+                Operand::Constant(Constant::Int(6)),
+                Operand::Constant(Constant::Int(0)),
+            ),
+        ));
+    ConstFold::run(&mut body);
+    Licm::run(&mut body);
+
+    assert!(matches!(
+        body.blocks[body.entry].instructions[0],
+        Instruction::Assign(Local(0), Rvalue::Use(Operand::Constant(Constant::Int(3))))
+    ));
+    assert!(matches!(
+        body.blocks[body.entry].instructions[1],
+        Instruction::Assign(Local(1), Rvalue::Use(Operand::Constant(Constant::Int(18))))
+    ));
+    assert!(matches!(
+        body.blocks[body.entry].instructions[2],
+        Instruction::Assign(
+            Local(2),
+            Rvalue::Use(Operand::Constant(Constant::Bool(false)))
+        )
+    ));
+}
+
+#[test]
+fn dce_and_licm_cover_missing_terminator_and_forward_edge() {
+    let mut body = MirBody::new();
+    let bb1 = body.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: None,
+    });
+    body.blocks
+        .add_edge(body.entry, bb1, ControlFlow::Unconditional);
+    izel_mir::optim::Dce::run(&mut body);
+    izel_mir::optim::Licm::run(&mut body);
 }

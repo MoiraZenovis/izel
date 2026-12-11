@@ -28,12 +28,12 @@ forge safe_get(data: &[i32], idx: InBounds<usize>) -> i32 {
 // --- Sorted<T> ---
 
 // Proof function: validates that a collection is sorted
-@proof forge prove_sorted(data: &[i32]) -> Sorted<i32> {
+@proof forge prove_sorted(data: &[i32]) -> Sorted<&[i32]> {
     raw data
 }
 
 // Binary search only on proven-sorted data
-forge binary_search(data: Sorted<i32>, target: i32) -> ?usize {
+forge binary_search(data: Sorted<&[i32]>, target: i32) -> ?usize {
     nil
 }
 

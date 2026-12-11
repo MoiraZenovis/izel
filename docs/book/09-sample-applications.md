@@ -34,8 +34,8 @@ done
 - `sample_applications/README.md`
 - `sample_applications/TUTORIAL.md`
 
-## Runtime Expansion Note
+## Runtime Coverage Note
 
-Runtime control-flow execution is under active expansion in the compiler/runtime pipeline. `while`
-loops are runtime-validated, while broader `loop`/`each` lowering support continues to grow. The
-sample suite is designed to remain compile-first reliable while runtime support expands.
+Control-flow lowering for `while`, `loop`, `each`, `break`, and `next` is implemented across HIR
+and MIR and validated by runtime and MIR tests. The sample suite is designed to remain
+compile-first reliable.

@@ -210,6 +210,7 @@ pub enum Expr {
     Unary(UnaryOp, Box<Expr>),
     Call(Box<Expr>, Vec<Arg>),
     Member(Box<Expr>, String, Span),
+    Index(Box<Expr>, Box<Expr>),
     Path(Vec<String>, Vec<GenericArg>), // For turbofish/qualified paths
     Block(Block),
     Given {
@@ -371,6 +372,7 @@ pub enum Type {
     Optional(Box<Type>),
     Cascade(Box<Type>),
     Pointer(Box<Type>, bool), // bool is mut
+    Slice(Box<Type>),
     Witness(Box<GenericArg>),
     SelfType,
     Error,
@@ -424,6 +426,7 @@ impl AlphaEq for Expr {
                     && a1.iter().zip(a2.iter()).all(|(x, y)| x.alpha_eq(y))
             }
             (Expr::Member(o1, f1, _), Expr::Member(o2, f2, _)) => o1.alpha_eq(o2) && f1 == f2,
+            (Expr::Index(b1, i1), Expr::Index(b2, i2)) => b1.alpha_eq(b2) && i1.alpha_eq(i2),
             (Expr::Path(p1, g1), Expr::Path(p2, g2)) => {
                 p1 == p2
                     && g1.len() == g2.len()
@@ -682,6 +685,7 @@ impl AlphaEq for Type {
             (Type::Optional(t1), Type::Optional(t2)) => t1.alpha_eq(t2),
             (Type::Cascade(t1), Type::Cascade(t2)) => t1.alpha_eq(t2),
             (Type::Pointer(t1, m1), Type::Pointer(t2, m2)) => m1 == m2 && t1.alpha_eq(t2),
+            (Type::Slice(t1), Type::Slice(t2)) => t1.alpha_eq(t2),
             (Type::Witness(a1), Type::Witness(a2)) => a1.alpha_eq(a2),
             (Type::SelfType, Type::SelfType) => true,
             (Type::Error, Type::Error) => true,

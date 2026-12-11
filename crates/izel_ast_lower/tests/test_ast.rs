@@ -124,3 +124,49 @@ forge main() {
         other => panic!("zone allocator let initializer should lower to Call, got: {other:?}"),
     }
 }
+
+#[test]
+fn lowers_contextual_keyword_member_call() {
+    let module = lower_module(
+        r#"
+forge main() {
+    let a = it.next()
+}
+"#,
+    );
+
+    let forge = module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Forge(forge) if forge.name == "main" => Some(forge),
+            _ => None,
+        })
+        .expect("expected forge main");
+
+    let body = forge.body.as_ref().expect("main must have a body");
+    let init_expr = body
+        .stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            ast::Stmt::Let {
+                init: Some(expr), ..
+            } => Some(expr),
+            _ => None,
+        })
+        .expect("expected let initializer");
+
+    match init_expr {
+        ast::Expr::Call(callee, args) => {
+            assert!(args.is_empty());
+            match callee.as_ref() {
+                ast::Expr::Member(obj, method, _) => {
+                    assert_eq!(method, "next");
+                    assert!(matches!(obj.as_ref(), ast::Expr::Ident(name, _) if name == "it"));
+                }
+                other => panic!("expected Member callee, got: {other:?}"),
+            }
+        }
+        other => panic!("expected Call expr, got: {other:?}"),
+    }
+}

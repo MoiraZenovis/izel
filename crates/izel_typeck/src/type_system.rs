@@ -30,6 +30,9 @@ pub enum Type {
     /// Pointer types (*T or *~T)
     Pointer(Box<Type>, bool, Lifetime), // bool is mut
 
+    /// Slice types ([T])
+    Slice(Box<Type>),
+
     /// Functions
     Function {
         params: Vec<Type>,

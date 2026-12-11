@@ -104,26 +104,72 @@ pub enum HirStmt {
 }
 
 #[derive(Debug, Clone)]
+pub struct HirArm {
+    pub pattern: ast::Pattern,
+    pub bindings: Vec<(String, DefId, Type)>,
+    pub guard: Option<HirExpr>,
+    pub body: HirExpr,
+}
+
+#[derive(Debug, Clone)]
 pub enum HirExpr {
     Literal(ast::Literal),
     Ident(String, DefId, Type, Span),
     Binary(ast::BinaryOp, Box<HirExpr>, Box<HirExpr>, Type),
     Unary(ast::UnaryOp, Box<HirExpr>, Type),
     Call(Box<HirExpr>, Vec<HirExpr>, Vec<HirExpr>, Type),
+    Block {
+        block: HirBlock,
+        ty: Type,
+    },
     Given {
         cond: Box<HirExpr>,
         then_block: HirBlock,
         else_expr: Option<Box<HirExpr>>,
         ty: Type,
     },
+    Branch {
+        target: Box<HirExpr>,
+        arms: Vec<HirArm>,
+        ty: Type,
+    },
     While {
         cond: Box<HirExpr>,
         body: HirBlock,
     },
+    Loop {
+        body: HirBlock,
+    },
+    Each {
+        var: String,
+        iter: Box<HirExpr>,
+        body: HirBlock,
+    },
+    Raw(Box<HirExpr>, Type),
+    Bind {
+        params: Vec<String>,
+        body: Box<HirExpr>,
+        ty: Type,
+    },
+    Break,
+    Next,
     Return(Option<Box<HirExpr>>),
     Zone {
         name: String,
         body: HirBlock,
         ty: Type,
     },
+    Cascade {
+        expr: Box<HirExpr>,
+        context: Option<Box<HirExpr>>,
+        ty: Type,
+    },
+    Seek {
+        body: HirBlock,
+        catch_var: Option<String>,
+        catch_body: Option<HirBlock>,
+        ty: Type,
+    },
+    Tide(Box<HirExpr>, Type),
+    WitnessNew(ast::GenericArg, Type),
 }

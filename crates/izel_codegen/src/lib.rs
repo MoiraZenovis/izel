@@ -18,19 +18,23 @@ use izel_mir::{
 use izel_parser::ast;
 use izel_resolve::DefId;
 use izel_typeck::type_system::{PrimType, Type};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
-use std::io::{Read, Write};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::io::Write;
 
-static IO_LAST_STATUS: AtomicI32 = AtomicI32::new(0);
+thread_local! {
+    static IO_LAST_STATUS: Cell<i32> = const { Cell::new(0) };
+    #[cfg(test)]
+    static FORCE_ALLOC_NULL: Cell<bool> = const { Cell::new(false) };
+}
 
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut c_void;
 }
 
 fn set_io_last_status(status: i32) {
-    IO_LAST_STATUS.store(status, Ordering::Relaxed);
+    IO_LAST_STATUS.with(|cell| cell.set(status));
 }
 
 fn io_status_from_error(err: &std::io::Error) -> i32 {
@@ -97,14 +101,26 @@ fn c_ptr_to_string(ptr: *const c_char) -> Option<String> {
     Some(c_str.to_string_lossy().into_owned())
 }
 
+unsafe fn alloc_c_buffer(len: usize) -> *mut u8 {
+    #[cfg(test)]
+    if FORCE_ALLOC_NULL.with(|cell| cell.get()) {
+        set_io_last_status(-12);
+        return std::ptr::null_mut();
+    }
+    let out = unsafe { malloc(len) as *mut u8 };
+    if out.is_null() {
+        set_io_last_status(-12);
+    }
+    out
+}
+
 fn alloc_runtime_string(value: &str) -> *mut c_char {
     let mut sanitized = Vec::with_capacity(value.len() + 1);
     sanitized.extend(value.as_bytes().iter().copied().filter(|b| *b != 0));
     sanitized.push(0);
 
-    let out = unsafe { malloc(sanitized.len()) as *mut u8 };
+    let out = unsafe { alloc_c_buffer(sanitized.len()) };
     if out.is_null() {
-        set_io_last_status(-12);
         return std::ptr::null_mut();
     }
 
@@ -116,18 +132,17 @@ fn alloc_runtime_string(value: &str) -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn izel_io_last_status() -> i32 {
-    IO_LAST_STATUS.load(Ordering::Relaxed)
+    IO_LAST_STATUS.with(|cell| cell.get())
 }
 
 #[no_mangle]
 pub extern "C" fn izel_io_last_error_kind() -> i32 {
-    io_error_kind_from_status(IO_LAST_STATUS.load(Ordering::Relaxed))
+    io_error_kind_from_status(IO_LAST_STATUS.with(|cell| cell.get()))
 }
 
-#[no_mangle]
-pub extern "C" fn izel_io_read_stdin() -> *mut c_char {
+fn read_stdin_from<R: std::io::Read>(reader: &mut R) -> *mut c_char {
     let mut input = String::new();
-    match std::io::stdin().read_to_string(&mut input) {
+    match reader.read_to_string(&mut input) {
         Ok(_) => {
             set_io_last_status(0);
             alloc_runtime_string(&input)
@@ -137,6 +152,13 @@ pub extern "C" fn izel_io_read_stdin() -> *mut c_char {
             alloc_runtime_string("")
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn izel_io_read_stdin() -> *mut c_char {
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    read_stdin_from(&mut lock)
 }
 
 #[no_mangle]
@@ -305,8 +327,7 @@ pub extern "C" fn izel_io_list_dir_structured(path: *const c_char) -> *mut c_cha
                         Ok(file_type) if file_type.is_dir() => "dir",
                         Ok(file_type) if file_type.is_file() => "file",
                         Ok(file_type) if file_type.is_symlink() => "symlink",
-                        Ok(_) => "other",
-                        Err(_) => "other",
+                        Ok(_) | Err(_) => "other",
                     };
                     (name, kind)
                 })
@@ -385,10 +406,9 @@ pub extern "C" fn izel_io_write_file_bytes_hex(
     }
 }
 
-#[no_mangle]
-pub extern "C" fn izel_io_read_stdin_int() -> i32 {
+fn read_stdin_int_from<R: std::io::BufRead>(reader: &mut R) -> i32 {
     let mut input = String::new();
-    match std::io::stdin().read_line(&mut input) {
+    match reader.read_line(&mut input) {
         Ok(_) => match input.trim().parse::<i32>() {
             Ok(value) => {
                 set_io_last_status(0);
@@ -407,9 +427,15 @@ pub extern "C" fn izel_io_read_stdin_int() -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn izel_io_read_stdin_float() -> f64 {
+pub extern "C" fn izel_io_read_stdin_int() -> i32 {
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    read_stdin_int_from(&mut lock)
+}
+
+fn read_stdin_float_from<R: std::io::BufRead>(reader: &mut R) -> f64 {
     let mut input = String::new();
-    match std::io::stdin().read_line(&mut input) {
+    match reader.read_line(&mut input) {
         Ok(_) => match input.trim().parse::<f64>() {
             Ok(value) => {
                 set_io_last_status(0);
@@ -425,6 +451,13 @@ pub extern "C" fn izel_io_read_stdin_float() -> f64 {
             0.0
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn izel_io_read_stdin_float() -> f64 {
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    read_stdin_float_from(&mut lock)
 }
 
 pub struct Codegen<'ctx, 'a> {
@@ -526,6 +559,13 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 }
 
                 let function = if let Some(existing) = self.module.get_function(&gen_name) {
+                    existing
+                } else if let Some(existing) = name
+                    .rsplit("::")
+                    .next()
+                    .filter(|short| *short != name)
+                    .and_then(|short| self.module.get_function(&format!("_iz_{}", short)))
+                {
                     existing
                 } else {
                     let fn_type = if let Some(dest_local) = dest {
@@ -776,6 +816,13 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 UnOp::Neg => Ok(self.builder.build_float_neg(v, "fneg_tmp")?.into()),
                 UnOp::Not => Err(anyhow!("cannot apply logical not to float value")),
             };
+        }
+
+        if !val.is_int_value() {
+            return Err(anyhow!(
+                "cannot apply unary operator {:?} to non-integer value",
+                op
+            ));
         }
 
         let v = val.into_int_value();
@@ -1080,7 +1127,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let len = len_call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("strlen did not return a length"))?
+                    .expect("strlen did not return a length")
                     .into_int_value();
 
                 let stderr_fd = self.context.i32_type().const_int(2, false);
@@ -1110,7 +1157,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_stdin did not return a buffer"))?
+                    .expect("izel_io_read_stdin did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&buf))?;
             }
@@ -1123,7 +1170,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_file did not return a buffer"))?
+                    .expect("izel_io_read_file did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&buf))?;
             }
@@ -1137,7 +1184,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let written = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_write_file did not return status"))?
+                    .expect("izel_io_write_file did not return status")
                     .into_int_value();
                 self.builder.build_return(Some(&written))?;
             }
@@ -1153,7 +1200,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let written = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_append_file did not return status"))?
+                    .expect("izel_io_append_file did not return status")
                     .into_int_value();
                 self.builder.build_return(Some(&written))?;
             }
@@ -1167,7 +1214,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let status = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_remove_file did not return a status code"))?
+                    .expect("izel_io_remove_file did not return a status code")
                     .into_int_value();
                 self.builder.build_return(Some(&status))?;
             }
@@ -1181,7 +1228,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let exists = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_file_exists did not return a status code"))?
+                    .expect("izel_io_file_exists did not return a status code")
                     .into_int_value();
                 self.builder.build_return(Some(&exists))?;
             }
@@ -1195,7 +1242,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let exists_i32 = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_file_exists did not return a status code"))?
+                    .expect("izel_io_file_exists did not return a status code")
                     .into_int_value();
                 let exists_bool = self.builder.build_int_compare(
                     IntPredicate::EQ,
@@ -1212,7 +1259,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let out_buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_list_dir did not return a buffer"))?
+                    .expect("izel_io_list_dir did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&out_buf))?;
             }
@@ -1225,7 +1272,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let out_buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_list_dir_structured did not return a buffer"))?
+                    .expect("izel_io_list_dir_structured did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&out_buf))?;
             }
@@ -1238,7 +1285,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let out_buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_file_bytes_hex did not return a buffer"))?
+                    .expect("izel_io_read_file_bytes_hex did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&out_buf))?;
             }
@@ -1254,7 +1301,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let written = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_write_file_bytes_hex did not return status"))?
+                    .expect("izel_io_write_file_bytes_hex did not return status")
                     .into_int_value();
                 self.builder.build_return(Some(&written))?;
             }
@@ -1264,7 +1311,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let parsed = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_stdin_int did not return a value"))?
+                    .expect("izel_io_read_stdin_int did not return a value")
                     .into_int_value();
                 self.builder.build_return(Some(&parsed))?;
             }
@@ -1274,7 +1321,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let parsed = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_stdin_float did not return a value"))?
+                    .expect("izel_io_read_stdin_float did not return a value")
                     .into_float_value();
                 self.builder.build_return(Some(&parsed))?;
             }
@@ -1284,7 +1331,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let status = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_last_status did not return a status"))?
+                    .expect("izel_io_last_status did not return a status")
                     .into_int_value();
                 self.builder.build_return(Some(&status))?;
             }
@@ -1294,7 +1341,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let kind = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_last_error_kind did not return a kind"))?
+                    .expect("izel_io_last_error_kind did not return a kind")
                     .into_int_value();
                 self.builder.build_return(Some(&kind))?;
             }
@@ -1317,7 +1364,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let buf = buf_call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("malloc did not return a buffer pointer"))?
+                    .expect("malloc did not return a buffer pointer")
                     .into_pointer_value();
 
                 let format_str = self
@@ -1692,7 +1739,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let execution_engine = self
             .module
             .create_jit_execution_engine(inkwell::OptimizationLevel::None)
-            .map_err(|e| anyhow!("Failed to create JIT: {:?}", e))?;
+            .expect("Failed to create JIT execution engine");
 
         if let Some(f) = self.module.get_function("izel_io_read_stdin") {
             execution_engine.add_global_mapping(&f, izel_io_read_stdin as *const () as usize);
@@ -1987,6 +2034,84 @@ mod tests {
         assert!(ir4.contains("call i32 @llvm.vector.reduce.add.v4i32(<4 x i32>"));
 
         Ok(())
+    }
+
+    #[test]
+    fn test_qualified_call_resolves_declared_short_function() {
+        let context = Context::create();
+        let mut codegen = Codegen::new(&context, "qualified_call_test", "");
+        let target_forge = HirForge {
+            def_id: DefId(1),
+            name: "println".to_string(),
+            name_span: Span::dummy(),
+            params: vec![],
+            ret_type: Type::Prim(PrimType::Void),
+            requires: vec![],
+            ensures: vec![],
+            body: Some(HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            }),
+            attributes: vec![],
+            span: Span::dummy(),
+        };
+        let caller_forge = HirForge {
+            def_id: DefId(2),
+            name: "main".to_string(),
+            name_span: Span::dummy(),
+            params: vec![],
+            ret_type: Type::Prim(PrimType::Void),
+            requires: vec![],
+            ensures: vec![],
+            body: Some(HirBlock {
+                stmts: vec![],
+                expr: None,
+                span: Span::dummy(),
+            }),
+            attributes: vec![],
+            span: Span::dummy(),
+        };
+        let mut caller_mir = MirBody::new();
+        caller_mir
+            .blocks
+            .node_weight_mut(caller_mir.entry)
+            .unwrap()
+            .instructions
+            .push(Instruction::Call(
+                None,
+                "std::io::println".to_string(),
+                vec![],
+            ));
+        caller_mir
+            .blocks
+            .node_weight_mut(caller_mir.entry)
+            .unwrap()
+            .terminator = Some(Terminator::Return(None));
+
+        let mut target_mir = MirBody::new();
+        target_mir
+            .blocks
+            .node_weight_mut(target_mir.entry)
+            .unwrap()
+            .terminator = Some(Terminator::Return(None));
+
+        let mut mir_bodies = HashMap::new();
+        mir_bodies.insert(DefId(1), target_mir);
+        mir_bodies.insert(DefId(2), caller_mir);
+
+        let module = HirModule {
+            items: vec![
+                HirItem::Forge(Box::new(target_forge)),
+                HirItem::Forge(Box::new(caller_forge)),
+            ],
+        };
+        codegen
+            .gen_module(&module, &mir_bodies)
+            .expect("gen_module should succeed");
+        let ir = codegen.emit_llvm_ir();
+        assert!(ir.contains("call void @_iz_println()"));
+        assert!(!ir.contains("_iz_std::io::println"));
     }
 
     #[test]
@@ -2942,6 +3067,415 @@ mod tests {
         assert!(ir.contains("@strlen"));
         assert!(ir.contains("@snprintf"));
         assert!(ir.contains("@llvm.vector.reduce.add.v4i32"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_codegen_ieee754_f32_and_f64_arithmetic() -> Result<()> {
+        let context = Context::create();
+        let module = context.create_module("ieee754_floats");
+        let builder = context.create_builder();
+
+        let fn_ty = context.f64_type().fn_type(
+            &[
+                context.f32_type().into(),
+                context.f32_type().into(),
+                context.f64_type().into(),
+                context.f64_type().into(),
+            ],
+            false,
+        );
+        let function = module.add_function("float_ops", fn_ty, None);
+        let entry = context.append_basic_block(function, "entry");
+        builder.position_at_end(entry);
+
+        let mut mir_codegen = MirCodegen::new(&context, &module, &builder);
+
+        let f32_a = function.get_nth_param(0).expect("f32_a");
+        let f32_b = function.get_nth_param(1).expect("f32_b");
+        for op in [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Div,
+            BinOp::Eq,
+            BinOp::Lt,
+        ] {
+            let _ = mir_codegen.gen_bin_op(op, f32_a, f32_b)?;
+        }
+        let _ = mir_codegen.gen_un_op(UnOp::Neg, f32_a)?;
+
+        let f64_a = function.get_nth_param(2).expect("f64_a");
+        let f64_b = function.get_nth_param(3).expect("f64_b");
+        let sum64 = mir_codegen.gen_bin_op(BinOp::Add, f64_a, f64_b)?;
+        let _ = mir_codegen.gen_bin_op(BinOp::Div, sum64, f64_b)?;
+        builder.build_return(Some(&sum64))?;
+
+        let ir = module.print_to_string().to_string();
+        assert!(ir.contains("fadd float"));
+        assert!(ir.contains("fsub float"));
+        assert!(ir.contains("fmul float"));
+        assert!(ir.contains("fdiv float"));
+        assert!(ir.contains("fcmp oeq float"));
+        assert!(ir.contains("fcmp olt float"));
+        assert!(ir.contains("fneg float"));
+        assert!(ir.contains("fadd double"));
+        assert!(ir.contains("fdiv double"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_codegen_ffi_memcpy_and_malloc_null_pointer_in_raw() -> Result<()> {
+        let context = Context::create();
+        let codegen = Codegen::new(&context, "ffi_raw_interop", "");
+        let ptr_ty = context.i8_type().ptr_type(inkwell::AddressSpace::from(0));
+        let i64_ty = context.i64_type();
+        let shape_ty = context.struct_type(
+            &[context.i32_type().into(), context.i32_type().into()],
+            false,
+        );
+
+        let fn_ty = ptr_ty.fn_type(&[], false);
+        let func = codegen.module.add_function("raw_ffi_copy", fn_ty, None);
+        let entry = context.append_basic_block(func, "entry");
+        let non_null_bb = context.append_basic_block(func, "non_null");
+        let null_bb = context.append_basic_block(func, "null_ptr");
+        codegen.builder.position_at_end(entry);
+
+        let malloc_fn = codegen.get_malloc()?;
+        let size = i64_ty.const_int(8, false);
+        let alloc_ptr = codegen
+            .builder
+            .build_call(malloc_fn, &[size.into()], "raw_buf")?
+            .try_as_basic_value()
+            .left()
+            .expect("malloc returned void")
+            .into_pointer_value();
+
+        let is_null = codegen.builder.build_is_null(alloc_ptr, "is_null")?;
+        codegen
+            .builder
+            .build_conditional_branch(is_null, null_bb, non_null_bb)?;
+
+        codegen.builder.position_at_end(non_null_bb);
+        let src_shape = codegen.builder.build_alloca(shape_ty, "src_shape")?;
+        let _ = codegen
+            .builder
+            .build_memcpy(alloc_ptr, 4, src_shape, 4, size)?;
+        codegen.builder.build_return(Some(&alloc_ptr))?;
+
+        codegen.builder.position_at_end(null_bb);
+        codegen.builder.build_return(Some(&ptr_ty.const_null()))?;
+
+        let ir = codegen.emit_llvm_ir();
+        assert!(ir.contains("@malloc"));
+        assert!(ir.contains("icmp eq ptr"));
+        assert!(ir.contains("@llvm.memcpy"));
+        Ok(())
+    }
+
+    struct FailingBufRead;
+    impl std::io::Read for FailingBufRead {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            ))
+        }
+    }
+    impl std::io::BufRead for FailingBufRead {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            ))
+        }
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    #[test]
+    fn test_runtime_io_edge_branches_and_jit_error() {
+        use std::ffi::CString;
+        let oom = unsafe { alloc_c_buffer(usize::MAX) };
+        assert!(oom.is_null());
+        assert_eq!(izel_io_last_status(), -12);
+
+        FORCE_ALLOC_NULL.with(|cell| cell.set(true));
+        assert!(alloc_runtime_string("oom").is_null());
+        FORCE_ALLOC_NULL.with(|cell| cell.set(false));
+
+        std::io::BufRead::consume(&mut FailingBufRead, 0);
+
+        #[cfg(target_os = "linux")]
+        {
+            let dev_full = CString::new("/dev/full").unwrap();
+            let dev_full_content = CString::new("x").unwrap();
+            assert_eq!(
+                izel_io_append_file(dev_full.as_ptr(), dev_full_content.as_ptr()),
+                -1
+            );
+            assert_ne!(izel_io_last_status(), 0);
+        }
+
+        let not_dir = CString::new("/dev/null/invalid").unwrap();
+        assert_eq!(izel_io_file_exists(not_dir.as_ptr()), 0);
+        assert_ne!(izel_io_last_status(), 0);
+
+        let mut ok_str = std::io::Cursor::new(b"hello\n");
+        let s_ptr = read_stdin_from(&mut ok_str);
+        assert!(!s_ptr.is_null());
+        unsafe { drop(CString::from_raw(s_ptr)) };
+        assert_eq!(izel_io_last_status(), 0);
+
+        let mut fail = FailingBufRead;
+        let err_ptr = read_stdin_from(&mut fail);
+        assert!(!err_ptr.is_null());
+        unsafe { drop(CString::from_raw(err_ptr)) };
+        assert_ne!(izel_io_last_status(), 0);
+
+        let mut ok_int = std::io::Cursor::new(b"42\n");
+        assert_eq!(read_stdin_int_from(&mut ok_int), 42);
+        assert_eq!(izel_io_last_status(), 0);
+        assert_eq!(read_stdin_int_from(&mut fail), 0);
+        assert_ne!(izel_io_last_status(), 0);
+
+        let mut ok_float = std::io::Cursor::new(b"3.5\n");
+        assert!((read_stdin_float_from(&mut ok_float) - 3.5).abs() < 1e-9);
+        assert_eq!(izel_io_last_status(), 0);
+        assert_eq!(read_stdin_float_from(&mut fail), 0.0);
+        assert_ne!(izel_io_last_status(), 0);
+
+        let base = std::env::temp_dir().join(format!(
+            "izel-codegen-io-edge-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = base.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = base.join("data.txt");
+        std::fs::write(&file, "abc").unwrap();
+
+        let c_file = CString::new(file.to_string_lossy().as_ref()).unwrap();
+        let read_ptr = izel_io_read_file(c_file.as_ptr());
+        assert!(!read_ptr.is_null());
+        unsafe { drop(CString::from_raw(read_ptr)) };
+        assert_eq!(izel_io_last_status(), 0);
+
+        let c_bad_file =
+            CString::new(base.join("missing/data.txt").to_string_lossy().as_ref()).unwrap();
+        let c_data = CString::new("x").unwrap();
+        assert_eq!(
+            izel_io_append_file(c_bad_file.as_ptr(), c_data.as_ptr()),
+            -1
+        );
+        assert_ne!(izel_io_last_status(), 0);
+
+        let c_missing_dir =
+            CString::new(base.join("no_such_dir").to_string_lossy().as_ref()).unwrap();
+        let missing_dir_ptr = izel_io_list_dir(c_missing_dir.as_ptr());
+        assert!(!missing_dir_ptr.is_null());
+        unsafe { drop(CString::from_raw(missing_dir_ptr)) };
+        assert_ne!(izel_io_last_status(), 0);
+
+        #[cfg(unix)]
+        {
+            let fifo = base.join("pipe_other");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let c_base = CString::new(base.to_string_lossy().as_ref()).unwrap();
+        let entries_ptr = izel_io_list_dir_structured(c_base.as_ptr());
+        let entries_str = unsafe { CString::from_raw(entries_ptr) }
+            .into_string()
+            .unwrap();
+        assert!(entries_str.contains("subdir"));
+        #[cfg(unix)]
+        assert!(entries_str.contains("other"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_runtime_io_helpers_string_escapes_and_mixed_bin_un_ops() -> anyhow::Result<()> {
+        use std::ffi::CString;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        // io_error_kind_from_status all arms
+        assert_eq!(io_error_kind_from_status(0), 0);
+        assert_eq!(io_error_kind_from_status(-2), 5);
+        assert_eq!(io_error_kind_from_status(-12), 7);
+        assert_eq!(io_error_kind_from_status(2), 1);
+        assert_eq!(io_error_kind_from_status(5), 2);
+        assert_eq!(io_error_kind_from_status(17), 3);
+        assert_eq!(io_error_kind_from_status(4), 4);
+        assert_eq!(io_error_kind_from_status(22), 6);
+        assert_eq!(io_error_kind_from_status(999), 255);
+
+        // hex_nibble / decode_hex / c_ptr_to_string
+        assert_eq!(decode_hex("4A4b"), Ok(vec![0x4A, 0x4B]));
+        assert_eq!(decode_hex("123"), Err(-2));
+        assert_eq!(decode_hex("1Z"), Err(-2));
+        assert!(c_ptr_to_string(std::ptr::null()).is_none());
+
+        let _ = izel_io_last_status();
+        unsafe {
+            let s = izel_io_read_stdin();
+            assert!(!s.is_null());
+            drop(CString::from_raw(s));
+        }
+        let _ = izel_io_read_stdin_int();
+        let _ = izel_io_read_stdin_float();
+
+        // Null pointer guards on FFI functions
+        unsafe {
+            let p = izel_io_read_file(std::ptr::null());
+            assert!(!p.is_null());
+            drop(CString::from_raw(p));
+            assert_eq!(izel_io_last_error_kind(), 255);
+
+            assert_eq!(izel_io_write_file(std::ptr::null(), std::ptr::null()), -1);
+            let dummy = CString::new("x").unwrap();
+            assert_eq!(izel_io_write_file(dummy.as_ptr(), std::ptr::null()), -1);
+            assert_eq!(izel_io_append_file(std::ptr::null(), std::ptr::null()), -1);
+            assert_eq!(izel_io_append_file(dummy.as_ptr(), std::ptr::null()), -1);
+            assert_eq!(izel_io_remove_file(std::ptr::null()), -1);
+            assert_eq!(izel_io_file_exists(std::ptr::null()), 0);
+
+            drop(CString::from_raw(izel_io_list_dir(std::ptr::null())));
+            drop(CString::from_raw(izel_io_list_dir_structured(
+                std::ptr::null(),
+            )));
+            drop(CString::from_raw(izel_io_read_file_bytes_hex(
+                std::ptr::null(),
+            )));
+            assert_eq!(
+                izel_io_write_file_bytes_hex(std::ptr::null(), std::ptr::null()),
+                -1
+            );
+            assert_eq!(
+                izel_io_write_file_bytes_hex(dummy.as_ptr(), std::ptr::null()),
+                -1
+            );
+        }
+
+        // Real temp dir operations including dir, file, symlink, missing, invalid hex
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("izel_codegen_io_{}", nonce));
+        std::fs::create_dir_all(&dir)?;
+        let file_path = dir.join("data.bin");
+        let file_c = CString::new(file_path.to_string_lossy().as_ref()).unwrap();
+        let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+        let missing_c = CString::new(dir.join("missing.txt").to_string_lossy().as_ref()).unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_path = dir.join("sym");
+            let _ = std::os::unix::fs::symlink(&file_path, &link_path);
+        }
+
+        let bad_hex = CString::new("ZZ").unwrap();
+        assert_eq!(
+            izel_io_write_file_bytes_hex(file_c.as_ptr(), bad_hex.as_ptr()),
+            -1
+        );
+        let good_hex = CString::new("4142").unwrap();
+        assert_eq!(
+            izel_io_write_file_bytes_hex(file_c.as_ptr(), good_hex.as_ptr()),
+            2
+        );
+        let dir_as_file = izel_io_write_file_bytes_hex(dir_c.as_ptr(), good_hex.as_ptr());
+        assert_eq!(dir_as_file, -1);
+
+        unsafe {
+            drop(CString::from_raw(izel_io_read_file_bytes_hex(
+                file_c.as_ptr(),
+            )));
+            drop(CString::from_raw(izel_io_read_file_bytes_hex(
+                missing_c.as_ptr(),
+            )));
+            drop(CString::from_raw(izel_io_read_file(missing_c.as_ptr())));
+        }
+
+        assert_eq!(izel_io_write_file(file_c.as_ptr(), good_hex.as_ptr()), 4);
+        assert_eq!(izel_io_remove_file(file_c.as_ptr()), 0);
+        assert_eq!(izel_io_remove_file(missing_c.as_ptr()), -1);
+        assert_eq!(izel_io_file_exists(missing_c.as_ptr()), 0);
+        assert_eq!(izel_io_write_file(dir_c.as_ptr(), good_hex.as_ptr()), -1);
+        assert_eq!(izel_io_append_file(dir_c.as_ptr(), good_hex.as_ptr()), -1);
+        assert_eq!(
+            izel_io_append_file(missing_c.as_ptr(), good_hex.as_ptr()),
+            4
+        );
+        assert_eq!(izel_io_file_exists(missing_c.as_ptr()), 1);
+
+        unsafe {
+            drop(CString::from_raw(izel_io_list_dir(dir_c.as_ptr())));
+            drop(CString::from_raw(izel_io_list_dir(missing_c.as_ptr())));
+            drop(CString::from_raw(izel_io_list_dir_structured(
+                dir_c.as_ptr(),
+            )));
+            drop(CString::from_raw(izel_io_list_dir_structured(
+                missing_c.as_ptr(),
+            )));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // decode_izel_string_literal edge escapes
+        assert_eq!(
+            decode_izel_string_literal(r#""\r\0\'\x41\xZ\u{41}\u{ZZZZ}\u12\q""#),
+            "\r\0'AxZAuu12q"
+        );
+        assert_eq!(decode_izel_string_literal("\"abc\\"), "\"abc\\");
+        assert_eq!(decode_izel_string_literal(r#""\x""#), "x");
+        assert_eq!(decode_izel_string_literal(r#""\u{00_41}\u{110000}""#), "Au");
+
+        // Mixed int/float BinOp, float comparisons, and invalid UnOp errors
+        let context = Context::create();
+        let codegen = Codegen::new(&context, "ops_test", "");
+        // MirCodegen missing local slot for parameter
+        let mut mir_cg_err = MirCodegen::new(&context, &codegen.module, &codegen.builder);
+        let param_fn_ty = context
+            .void_type()
+            .fn_type(&[context.i32_type().into()], false);
+        let param_fn = codegen
+            .module
+            .add_function("missing_param_slot", param_fn_ty, None);
+        let mut empty_body = MirBody::new();
+        assert!(mir_cg_err.gen_mir_body(param_fn, &empty_body).is_err());
+        let _ = &mut empty_body;
+        let i_val: BasicValueEnum = context.i32_type().const_int(3, false).into();
+        let f_val: BasicValueEnum = context.f64_type().const_float(2.5).into();
+        let p_val: BasicValueEnum = context
+            .i8_type()
+            .ptr_type(inkwell::AddressSpace::from(0))
+            .const_null()
+            .into();
+
+        let fn_ty = context.void_type().fn_type(&[], false);
+        let f = codegen.module.add_function("ops_fn", fn_ty, None);
+        let bb = context.append_basic_block(f, "entry");
+        codegen.builder.position_at_end(bb);
+
+        let mut mir_cg = MirCodegen::new(&context, &codegen.module, &codegen.builder);
+        let _ = mir_cg.gen_bin_op(BinOp::Add, i_val, f_val)?;
+        let _ = mir_cg.gen_bin_op(BinOp::Add, f_val, i_val)?;
+        for op in [BinOp::Ne, BinOp::Le, BinOp::Gt, BinOp::Ge] {
+            let _ = mir_cg.gen_bin_op(op, f_val, f_val)?;
+        }
+        assert!(mir_cg.gen_un_op(UnOp::Not, f_val).is_err());
+        assert!(mir_cg.gen_un_op(UnOp::Neg, p_val).is_err());
+
+        // run_jit without _iz_main
+        assert!(codegen.run_jit().is_err());
         Ok(())
     }
 }

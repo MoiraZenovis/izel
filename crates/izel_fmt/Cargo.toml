@@ -11,3 +11,6 @@ description = "Lossless CST-based deterministic formatter for Izel."
 izel_span = { workspace = true }
 izel_lexer = { workspace = true }
 izel_parser = { workspace = true }
+
+[dev-dependencies]
+izel_ast_lower = { workspace = true }

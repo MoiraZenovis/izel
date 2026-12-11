@@ -596,3 +596,101 @@ fn impl_duplicate_and_orphan_paths_are_exercised() {
     orphan_checker.check_ast(&orphan_module);
     assert!(!orphan_checker.trait_impls.contains_key("ForeignWeave"));
 }
+
+#[test]
+fn typeck_covers_assign_primitives_seek_witness_and_struct_paths() {
+    let source = r#"
+shape Boxed {
+    val: u16,
+}
+
+@intrinsic("noop_intrinsic")
+forge ext_fn(x: f32) -> never / [pure]
+
+echo {
+    let ~a = 1
+    a = ext_fn(1.0)
+    a = 2
+    missing = 3
+    a
+}
+
+forge helper(p: &i32) -> &i32 {
+    p
+}
+
+forge main() {
+    let ~x: i32 = 1
+    x = true
+    missing_var = 2
+    let b = Boxed { val: 5 }
+    let s = seek {
+        give 1
+    } catch err {
+        give 2
+    }
+}
+"#;
+    let module = parse_module(source);
+    let mut checker = TypeChecker::with_builtins();
+    checker.check_ast(&module);
+    assert_has_diagnostic(&checker, "echo assignment is not compile-time evaluable");
+    assert_has_diagnostic(
+        &checker,
+        "echo assignment target must reference an existing binding",
+    );
+    assert_has_diagnostic(&checker, "Type mismatch in assignment");
+    assert_has_diagnostic(&checker, "Unknown assignment target 'missing_var'");
+
+    let extra_module = ast::Module {
+        items: vec![
+            ast::Item::Echo(ast::Echo {
+                body: ast::Block {
+                    stmts: vec![ast::Stmt::Assign {
+                        target: ast::Expr::Literal(ast::Literal::Int(1)),
+                        expr: ast::Expr::Literal(ast::Literal::Int(2)),
+                        span: Span::dummy(),
+                    }],
+                    expr: Some(Box::new(ast::Expr::Literal(ast::Literal::Int(0)))),
+                    span: Span::dummy(),
+                },
+                attributes: vec![],
+                span: Span::dummy(),
+            }),
+            ast::Item::Forge(ast::Forge {
+                name: "f_non_ident".to_string(),
+                name_span: Span::dummy(),
+                visibility: ast::Visibility::Open,
+                is_flow: false,
+                generic_params: vec![],
+                params: vec![],
+                ret_type: ast::Type::Prim("void".to_string()),
+                effects: vec![],
+                requires: vec![],
+                ensures: vec![],
+                body: Some(ast::Block {
+                    stmts: vec![
+                        ast::Stmt::Let {
+                            pat: ast::Pattern::Ident("v".to_string(), false, Span::dummy()),
+                            ty: Some(ast::Type::Prim("i32".to_string())),
+                            init: Some(ast::Expr::Literal(ast::Literal::Int(1))),
+                            span: Span::dummy(),
+                        },
+                        ast::Stmt::Assign {
+                            target: ast::Expr::Literal(ast::Literal::Int(1)),
+                            expr: ast::Expr::Path(vec!["v".to_string()], vec![]),
+                            span: Span::dummy(),
+                        },
+                    ],
+                    expr: None,
+                    span: Span::dummy(),
+                }),
+                attributes: vec![],
+                span: Span::dummy(),
+            }),
+        ],
+    };
+    checker.check_ast(&extra_module);
+    assert_has_diagnostic(&checker, "echo assignment target must be an identifier");
+    assert_has_diagnostic(&checker, "Assignment target must be an identifier");
+}

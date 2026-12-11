@@ -179,3 +179,45 @@ fn terminated_char_literal_path_is_tokenized() {
     let kinds = lex_kinds("'a'");
     assert_eq!(kinds, vec![TokenKind::Char { terminated: true }]);
 }
+
+#[test]
+fn lexes_remaining_keywords_and_escaped_char_literal() {
+    use izel_lexer::{Lexer, TokenKind};
+    use izel_span::SourceId;
+
+    let src = r"sole of comptime extern alias '\n'";
+    let mut lexer = Lexer::new(src, SourceId(0));
+    let mut kinds = Vec::new();
+    loop {
+        let tok = lexer.next_token();
+        let kind = tok.kind;
+        if kind == TokenKind::Eof {
+            break;
+        }
+        if kind != TokenKind::Whitespace {
+            kinds.push(kind);
+        }
+    }
+    assert_eq!(
+        kinds,
+        vec![
+            TokenKind::Sole,
+            TokenKind::Of,
+            TokenKind::Comptime,
+            TokenKind::Extern,
+            TokenKind::Alias,
+            TokenKind::Char { terminated: true },
+        ]
+    );
+}
+
+#[test]
+fn lexes_escaped_and_unterminated_byte_literals() {
+    assert_eq!(
+        lex_kinds("b'\\n' b'a"),
+        vec![
+            TokenKind::Byte { terminated: true },
+            TokenKind::Byte { terminated: false },
+        ]
+    );
+}

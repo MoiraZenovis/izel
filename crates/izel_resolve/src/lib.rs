@@ -73,6 +73,9 @@ impl Scope {
     }
 
     pub fn merge_scope(&self, other: &Scope) {
+        if std::ptr::eq(self, other) {
+            return;
+        }
         let mut symbols = self.symbols.write().unwrap();
         for (name, sym) in other.symbols.read().unwrap().iter() {
             if !symbols.contains_key(name) {
@@ -172,10 +175,7 @@ impl Resolver {
         let prev_base = self.base_path.clone();
 
         self.current_scope = new_mod_scope.clone();
-        self.base_path = Some(match file_path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-            _ => base.clone(),
-        });
+        self.base_path = file_path.parent().map(|parent| parent.to_path_buf());
 
         self.resolve_source_file(&cst, &source);
 
@@ -223,6 +223,8 @@ impl Resolver {
                     }
                     NodeKind::Param | NodeKind::ParamPart => self.resolve_param(child_node, source),
                     NodeKind::Block => self.resolve_block(child_node, source),
+                    NodeKind::ZoneExpr => self.resolve_zone_expr(child_node, source),
+                    NodeKind::BindExpr => self.resolve_bind_expr(child_node, source),
                     NodeKind::LetStmt => self.resolve_let_stmt(child_node, source),
                     NodeKind::DrawDecl => self.resolve_draw_decl(child_node, source),
                     _ => self.resolve_children(child_node, source),
@@ -257,15 +259,59 @@ impl Resolver {
 
     fn resolve_block(&mut self, node: &SyntaxNode, source: &str) {
         let parent = self.current_scope.clone();
-        self.current_scope = Arc::new(Scope::new(Some(parent)));
+        self.current_scope = Arc::new(Scope::new(Some(parent.clone())));
 
         self.resolve_children(node, source);
 
-        if let Some(parent) = self.current_scope.parent.clone() {
-            self.current_scope = parent;
-        } else {
-            self.current_scope = self.root_scope.clone();
+        self.current_scope = parent;
+    }
+
+    fn resolve_zone_expr(&mut self, node: &SyntaxNode, source: &str) {
+        let parent = self.current_scope.clone();
+        self.current_scope = Arc::new(Scope::new(Some(parent.clone())));
+
+        let mut defined_zone = false;
+        for child in &node.children {
+            match child {
+                SyntaxElement::Token(t) if !defined_zone && t.kind == TokenKind::Ident => {
+                    if let Some(name) = self.span_text(source, t.span) {
+                        let id = self.next_id();
+                        self.current_scope.define(name.to_string(), t.span, id);
+                        self.def_ids.write().unwrap().insert(t.span, id);
+                        defined_zone = true;
+                    }
+                }
+                SyntaxElement::Node(n) => self.resolve_children(n, source),
+                SyntaxElement::Token(_) => {}
+            }
         }
+
+        self.current_scope = parent;
+    }
+
+    fn resolve_bind_expr(&mut self, node: &SyntaxNode, source: &str) {
+        let parent = self.current_scope.clone();
+        self.current_scope = Arc::new(Scope::new(Some(parent.clone())));
+
+        let mut in_params = false;
+        for child in &node.children {
+            match child {
+                SyntaxElement::Token(t) if t.kind == TokenKind::Bar => {
+                    in_params = !in_params;
+                }
+                SyntaxElement::Token(t) if in_params && t.kind == TokenKind::Ident => {
+                    if let Some(name) = self.span_text(source, t.span) {
+                        let id = self.next_id();
+                        self.current_scope.define(name.to_string(), t.span, id);
+                        self.def_ids.write().unwrap().insert(t.span, id);
+                    }
+                }
+                SyntaxElement::Node(n) => self.resolve_children(n, source),
+                SyntaxElement::Token(_) => {}
+            }
+        }
+
+        self.current_scope = parent;
     }
 
     fn resolve_let_stmt(&mut self, node: &SyntaxNode, source: &str) {
@@ -286,20 +332,21 @@ impl Resolver {
                     if found_let_or_tilde && !defined_name && t.kind == TokenKind::Ident =>
                 {
                     if let Some(name) = self.span_text(source, t.span) {
-                        if saw_tilde {
-                            if let Some(existing) = self.current_scope.resolve(name) {
-                                self.def_ids
-                                    .write()
-                                    .unwrap()
-                                    .insert(t.span, existing.def_id);
-                                defined_name = true;
-                                continue;
-                            }
+                        let existing = if saw_tilde {
+                            self.current_scope.resolve(name)
+                        } else {
+                            None
+                        };
+                        if let Some(existing) = existing {
+                            self.def_ids
+                                .write()
+                                .unwrap()
+                                .insert(t.span, existing.def_id);
+                        } else {
+                            let id = self.next_id();
+                            self.current_scope.define(name.to_string(), t.span, id);
+                            self.def_ids.write().unwrap().insert(t.span, id);
                         }
-
-                        let id = self.next_id();
-                        self.current_scope.define(name.to_string(), t.span, id);
-                        self.def_ids.write().unwrap().insert(t.span, id);
                         defined_name = true;
                         // Continue to resolve the rest of the statement (e.g., the RHS)
                     }
@@ -401,15 +448,11 @@ impl Resolver {
         self.resolve_named_decl_only(node, TokenKind::Forge, source);
 
         let parent = self.current_scope.clone();
-        self.current_scope = Arc::new(Scope::new(Some(parent)));
+        self.current_scope = Arc::new(Scope::new(Some(parent.clone())));
 
         self.resolve_children(node, source);
 
-        if let Some(parent) = self.current_scope.parent.clone() {
-            self.current_scope = parent;
-        } else {
-            self.current_scope = self.root_scope.clone();
-        }
+        self.current_scope = parent;
     }
 
     fn resolve_param(&mut self, node: &SyntaxNode, source: &str) {

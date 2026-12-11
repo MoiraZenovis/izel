@@ -324,3 +324,105 @@ fn cli_compilation_corpus_does_not_panic_or_crash() {
         );
     }
 }
+
+#[test]
+fn cli_emit_supports_intermediate_stages_and_output_file() {
+    let input = temp_file("iz", "forge main() -> int { give 42 }");
+    let input_arg = input.to_string_lossy().to_string();
+
+    for (stage, marker) in [
+        ("tokens", "--- Tokens ---"),
+        ("cst", "--- CST ---"),
+        ("ast", "--- AST ---"),
+        ("hir", "--- HIR ---"),
+        ("mir", "--- MIR ---"),
+        ("llvm-ir", "--- LLVM IR ---"),
+    ] {
+        let output = run_izelc(&["--emit", stage, &input_arg]);
+        assert!(
+            output.status.success(),
+            "--emit {} failed: {}",
+            stage,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(marker),
+            "--emit {} output missing '{}': {}",
+            stage,
+            marker,
+            stdout
+        );
+    }
+
+    let out_file = temp_file("ll", "");
+    let out_arg = out_file.to_string_lossy().to_string();
+    let output = run_izelc(&["--emit", "llvm-ir", "-o", &out_arg, &input_arg]);
+    assert!(
+        output.status.success(),
+        "--emit llvm-ir -o failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written = fs::read_to_string(&out_file).expect("output file should exist");
+    assert!(
+        written.contains("define") && written.contains("main"),
+        "expected LLVM IR in output file, got: {}",
+        written
+    );
+
+    let bad = run_izelc(&["--emit", "unknown_stage", &input_arg]);
+    assert!(!bad.status.success(), "unknown --emit target should fail");
+
+    let _ = fs::remove_file(&input);
+    let _ = fs::remove_file(&out_file);
+}
+
+#[test]
+fn cli_method_calls_borrow_receiver_without_copy_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for rel in [
+        "examples/collections_test.iz",
+        "sample_applications/018_warehouse_slot_optimizer.iz",
+    ] {
+        let path = repo_root.join(rel);
+        let arg = path.to_string_lossy().to_string();
+        let output = run_izelc(&[&arg]);
+        assert!(
+            output.status.success(),
+            "izelc failed for {}: {}",
+            rel,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("Borrow Check Error"),
+            "unexpected borrow check error for {}:\n{}",
+            rel,
+            stderr
+        );
+    }
+}
+
+#[test]
+fn cli_target_triple_sets_llvm_module_triple_and_rejects_jit() {
+    let src_path = temp_file("iz", "forge main() -> i32 { give 0; }");
+    let src_str = src_path.to_str().unwrap();
+
+    let ok_out = run_izelc(&[
+        src_str,
+        "--target",
+        "wasm32-unknown-unknown",
+        "--emit",
+        "llvm-ir",
+    ]);
+    assert!(ok_out.status.success(), "{:?}", ok_out);
+    let stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(stdout.contains("target triple = \"wasm32-unknown-unknown\""));
+
+    let err_out = run_izelc(&[src_str, "--target", "wasm32-unknown-unknown", "--run"]);
+    assert!(!err_out.status.success());
+    let stderr = String::from_utf8_lossy(&err_out.stderr);
+    assert!(stderr.contains("cannot be combined with cross-compilation --target"));
+
+    let _ = fs::remove_file(src_path);
+}

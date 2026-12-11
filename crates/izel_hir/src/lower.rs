@@ -196,22 +196,113 @@ impl<'a> HirLowerer<'a> {
                 HirExpr::Unary(op.clone(), Box::new(self.lower_expr(inner)), Type::Error)
             }
             ast::Expr::Call(callee, args) => {
-                let callee_hir = self.lower_expr(callee);
-                let mut ret_type = Type::Error;
-                if let HirExpr::Ident(_, def_id, _, _) = &callee_hir {
-                    if let Type::Function { ret, .. } = self.get_type(*def_id) {
-                        ret_type = (*ret).clone();
+                if let ast::Expr::Member(receiver, method, span) = &**callee {
+                    let def_id = self.get_def_id(*span);
+                    let method_ty = self.get_type(def_id);
+                    let ret_type = if let Type::Function { ret, .. } = &method_ty {
+                        (**ret).clone()
+                    } else {
+                        Type::Error
+                    };
+                    let mut all_args = Vec::with_capacity(args.len() + 1);
+                    let mut receiver_hir = self.lower_expr(receiver);
+                    let should_borrow_receiver = match &method_ty {
+                        Type::Function { params, .. } => {
+                            matches!(params.first(), Some(Type::Pointer(..)))
+                        }
+                        Type::Error => {
+                            let is_zone_alloc = matches!(
+                                &**receiver,
+                                ast::Expr::Ident(name, _) if name == "zone" && method == "allocator"
+                            );
+                            !is_zone_alloc
+                                && matches!(
+                                    &receiver_hir,
+                                    HirExpr::Ident(_, _, ty, _) if !matches!(ty, Type::Pointer(..))
+                                )
+                        }
+                        _ => false,
+                    };
+                    if should_borrow_receiver {
+                        let is_mut = matches!(
+                            &method_ty,
+                            Type::Function { params, .. }
+                                if matches!(params.first(), Some(Type::Pointer(_, true, _)))
+                        );
+                        let inner_ty = match &receiver_hir {
+                            HirExpr::Ident(_, _, ty, _) => ty.clone(),
+                            _ => Type::Error,
+                        };
+                        receiver_hir = HirExpr::Unary(
+                            ast::UnaryOp::Ref(is_mut),
+                            Box::new(receiver_hir),
+                            Type::Pointer(
+                                Box::new(inner_ty),
+                                is_mut,
+                                izel_typeck::type_system::Lifetime::Anonymous(0),
+                            ),
+                        );
                     }
+                    all_args.push(receiver_hir);
+                    all_args.extend(args.iter().map(|a| self.lower_expr(&a.value)));
+                    HirExpr::Call(
+                        Box::new(HirExpr::Ident(method.clone(), def_id, method_ty, *span)),
+                        all_args,
+                        vec![],
+                        ret_type,
+                    )
+                } else {
+                    let callee_hir = self.lower_expr(callee);
+                    let mut ret_type = Type::Error;
+                    if let HirExpr::Ident(_, def_id, _, _) = &callee_hir {
+                        if let Type::Function { ret, .. } = self.get_type(*def_id) {
+                            ret_type = (*ret).clone();
+                        }
+                    }
+                    HirExpr::Call(
+                        Box::new(callee_hir),
+                        args.iter().map(|a| self.lower_expr(&a.value)).collect(),
+                        vec![],
+                        ret_type,
+                    )
                 }
-                HirExpr::Call(
-                    Box::new(callee_hir),
-                    args.iter().map(|a| self.lower_expr(&a.value)).collect(),
-                    vec![],
-                    ret_type,
-                )
             }
+            ast::Expr::Path(segments, _) => {
+                let name = if segments.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    segments.join("::")
+                };
+                HirExpr::Ident(name, DefId(0), Type::Error, Span::dummy())
+            }
+            ast::Expr::Index(base, idx) => HirExpr::Call(
+                Box::new(HirExpr::Ident(
+                    "index".to_string(),
+                    DefId(0),
+                    Type::Error,
+                    Span::dummy(),
+                )),
+                vec![self.lower_expr(base), self.lower_expr(idx)],
+                vec![],
+                Type::Error,
+            ),
             ast::Expr::Member(inner, name, span) => {
                 let def_id = self.get_def_id(*span);
+                let mut inner_hir = self.lower_expr(inner);
+                if let HirExpr::Ident(_, _, ty, _) = &inner_hir {
+                    if !matches!(ty, Type::Pointer(..)) {
+                        let inner_ty = ty.clone();
+                        inner_hir = HirExpr::Unary(
+                            ast::UnaryOp::Ref(false),
+                            Box::new(inner_hir),
+                            Type::Pointer(
+                                Box::new(inner_ty),
+                                false,
+                                izel_typeck::type_system::Lifetime::Anonymous(0),
+                            ),
+                        );
+                    }
+                }
                 HirExpr::Call(
                     Box::new(HirExpr::Ident(
                         name.clone(),
@@ -219,7 +310,7 @@ impl<'a> HirLowerer<'a> {
                         self.get_type(def_id),
                         *span,
                     )),
-                    vec![self.lower_expr(inner)],
+                    vec![inner_hir],
                     vec![],
                     Type::Error, // Member access return type handled by typeck later or can be looked up
                 )
@@ -238,6 +329,16 @@ impl<'a> HirLowerer<'a> {
                 cond: Box::new(self.lower_expr(cond)),
                 body: self.lower_block(body),
             },
+            ast::Expr::Loop(body) => HirExpr::Loop {
+                body: self.lower_block(body),
+            },
+            ast::Expr::Each { var, iter, body } => HirExpr::Each {
+                var: var.clone(),
+                iter: Box::new(self.lower_expr(iter)),
+                body: self.lower_block(body),
+            },
+            ast::Expr::Break => HirExpr::Break,
+            ast::Expr::Next => HirExpr::Next,
             ast::Expr::Return(e) => HirExpr::Return(Some(Box::new(self.lower_expr(e)))),
             ast::Expr::Zone { name, body } => HirExpr::Zone {
                 name: name.clone(),
@@ -272,7 +373,76 @@ impl<'a> HirLowerer<'a> {
                     Type::Error,
                 )
             }
-            _ => HirExpr::Literal(ast::Literal::Nil),
+            ast::Expr::Block(block) => HirExpr::Block {
+                block: self.lower_block(block),
+                ty: Type::Error,
+            },
+            ast::Expr::Branch { target, arms } => {
+                let lowered_arms = arms
+                    .iter()
+                    .map(|arm| {
+                        let mut bindings = Vec::new();
+                        self.collect_pattern_bindings(&arm.pattern, &mut bindings);
+                        HirArm {
+                            pattern: arm.pattern.clone(),
+                            bindings,
+                            guard: arm.guard.as_ref().map(|g| self.lower_expr(g)),
+                            body: self.lower_expr(&arm.body),
+                        }
+                    })
+                    .collect();
+                HirExpr::Branch {
+                    target: Box::new(self.lower_expr(target)),
+                    arms: lowered_arms,
+                    ty: Type::Error,
+                }
+            }
+            ast::Expr::Raw(inner) => HirExpr::Raw(Box::new(self.lower_expr(inner)), Type::Error),
+            ast::Expr::Bind { params, body } => HirExpr::Bind {
+                params: params.clone(),
+                body: Box::new(self.lower_expr(body)),
+                ty: Type::Error,
+            },
+            ast::Expr::Cascade { expr, context } => HirExpr::Cascade {
+                expr: Box::new(self.lower_expr(expr)),
+                context: context.as_ref().map(|c| Box::new(self.lower_expr(c))),
+                ty: Type::Error,
+            },
+            ast::Expr::Seek {
+                body,
+                catch_var,
+                catch_body,
+            } => HirExpr::Seek {
+                body: self.lower_block(body),
+                catch_var: catch_var.clone(),
+                catch_body: catch_body.as_ref().map(|cb| self.lower_block(cb)),
+                ty: Type::Error,
+            },
+            ast::Expr::Tide(inner) => HirExpr::Tide(Box::new(self.lower_expr(inner)), Type::Error),
+            ast::Expr::WitnessNew(arg) => HirExpr::WitnessNew((**arg).clone(), Type::Error),
+        }
+    }
+
+    fn collect_pattern_bindings(&self, pat: &ast::Pattern, out: &mut Vec<(String, DefId, Type)>) {
+        match pat {
+            ast::Pattern::Ident(name, _, span) => {
+                let def_id = self.get_def_id(*span);
+                out.push((name.clone(), def_id, self.get_type(def_id)));
+            }
+            ast::Pattern::Variant(_, subpats)
+            | ast::Pattern::Tuple(subpats)
+            | ast::Pattern::Slice(subpats)
+            | ast::Pattern::Or(subpats) => {
+                for p in subpats {
+                    self.collect_pattern_bindings(p, out);
+                }
+            }
+            ast::Pattern::Struct { fields, .. } => {
+                for (_, p) in fields {
+                    self.collect_pattern_bindings(p, out);
+                }
+            }
+            ast::Pattern::Literal(_) | ast::Pattern::Rest(_) | ast::Pattern::Wildcard => {}
         }
     }
 }
@@ -484,33 +654,42 @@ mod tests {
             span: sp(106),
         };
 
+        let echo = ast::Echo {
+            body: ast::Block {
+                stmts: vec![],
+                expr: None,
+                span: sp(107),
+            },
+            attributes: vec![],
+            span: sp(108),
+        };
         let module = ast::Module {
-            items: vec![ast::Item::Forge(forge)],
+            items: vec![ast::Item::Forge(forge), ast::Item::Echo(echo)],
         };
         let lowerer = HirLowerer::new(&resolver, &def_types);
         let hir = lowerer.lower_module(&module);
 
-        assert!(matches!(hir.items[0], HirItem::Forge(_)));
-        let mut forge_opt = None;
-        if let HirItem::Forge(f) = &hir.items[0] {
-            forge_opt = Some(f);
+        let mut checked_forge = false;
+        for item in &hir.items {
+            if let HirItem::Forge(forge) = item {
+                assert_eq!(forge.def_id, DefId(10));
+                assert_eq!(forge.ret_type, Type::Prim(PrimType::Bool));
+                assert_eq!(forge.params[0].def_id, DefId(11));
+                assert_eq!(forge.params[0].ty, Type::Prim(PrimType::I64));
+                assert!(forge.params[0].default_value.is_some());
+
+                assert!(matches!(
+                    &forge.requires[0],
+                    HirExpr::Call(_, _, _, ty) if *ty == Type::Prim(PrimType::I32)
+                ));
+
+                let HirBlock { stmts, expr, .. } = forge.body.as_ref().expect("forge body");
+                assert_eq!(stmts.len(), 1);
+                assert!(expr.is_some());
+                checked_forge = true;
+            }
         }
-        let forge = forge_opt.expect("expected forge item");
-
-        assert_eq!(forge.def_id, DefId(10));
-        assert_eq!(forge.ret_type, Type::Prim(PrimType::Bool));
-        assert_eq!(forge.params[0].def_id, DefId(11));
-        assert_eq!(forge.params[0].ty, Type::Prim(PrimType::I64));
-        assert!(forge.params[0].default_value.is_some());
-
-        assert!(matches!(
-            &forge.requires[0],
-            HirExpr::Call(_, _, _, ty) if *ty == Type::Prim(PrimType::I32)
-        ));
-
-        let HirBlock { stmts, expr, .. } = forge.body.as_ref().expect("forge body");
-        assert_eq!(stmts.len(), 1);
-        assert!(expr.is_some());
+        assert!(checked_forge);
     }
 
     #[test]
@@ -640,6 +819,20 @@ mod tests {
             HirExpr::While { .. }
         ));
 
+        let non_ident_assign = ast::Stmt::Assign {
+            target: ast::Expr::Member(
+                Box::new(ast::Expr::Ident("x".to_string(), sp(206))),
+                "field".to_string(),
+                sp(206),
+            ),
+            expr: ast::Expr::Literal(ast::Literal::Int(4)),
+            span: sp(207),
+        };
+        assert!(matches!(
+            lowerer.lower_stmt(&non_ident_assign),
+            HirStmt::Expr(_)
+        ));
+
         let ret_expr = ast::Expr::Return(Box::new(ast::Expr::Literal(ast::Literal::Int(0))));
         assert!(matches!(
             lowerer.lower_expr(&ret_expr),
@@ -695,10 +888,126 @@ mod tests {
                 )
         ));
 
-        let fallback = ast::Expr::Path(vec!["A".to_string()], vec![]);
+        let path_expr = ast::Expr::Path(vec!["zone".to_string(), "allocator".to_string()], vec![]);
         assert!(matches!(
-            lowerer.lower_expr(&fallback),
-            HirExpr::Literal(ast::Literal::Nil)
+            lowerer.lower_expr(&path_expr),
+            HirExpr::Ident(ref name, _, _, _) if name == "zone::allocator"
+        ));
+
+        let bind_expr = ast::Expr::Bind {
+            params: vec!["x".to_string()],
+            body: Box::new(ast::Expr::Literal(ast::Literal::Nil)),
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&bind_expr),
+            HirExpr::Bind { ref params, .. } if params == &vec!["x".to_string()]
+        ));
+
+        let block_expr = ast::Expr::Block(ast::Block {
+            stmts: vec![],
+            expr: Some(Box::new(ast::Expr::Literal(ast::Literal::Int(1)))),
+            span: sp(205),
+        });
+        assert!(matches!(
+            lowerer.lower_expr(&block_expr),
+            HirExpr::Block { .. }
+        ));
+
+        let branch_expr = ast::Expr::Branch {
+            target: Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            arms: vec![
+                ast::Arm {
+                    pattern: ast::Pattern::Variant(
+                        "Some".to_string(),
+                        vec![ast::Pattern::Ident("n".to_string(), false, sp(206))],
+                    ),
+                    guard: Some(ast::Expr::Literal(ast::Literal::Bool(true))),
+                    body: ast::Expr::Literal(ast::Literal::Int(2)),
+                    span: sp(206),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Struct {
+                        path: ast_prim("Point"),
+                        fields: vec![(
+                            "x".to_string(),
+                            ast::Pattern::Ident("px".to_string(), false, sp(207)),
+                        )],
+                    },
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(3)),
+                    span: sp(207),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Tuple(vec![ast::Pattern::Literal(ast::Literal::Int(0))]),
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(4)),
+                    span: sp(207),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Slice(vec![ast::Pattern::Rest("tail".to_string())]),
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(5)),
+                    span: sp(207),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Or(vec![ast::Pattern::Wildcard]),
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(6)),
+                    span: sp(207),
+                },
+            ],
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&branch_expr),
+            HirExpr::Branch { ref arms, .. } if arms.len() == 5
+        ));
+
+        let raw_expr = ast::Expr::Raw(Box::new(ast::Expr::Literal(ast::Literal::Int(42))));
+        assert!(matches!(lowerer.lower_expr(&raw_expr), HirExpr::Raw(..)));
+
+        let cascade_expr = ast::Expr::Cascade {
+            expr: Box::new(ast::Expr::Literal(ast::Literal::Int(7))),
+            context: Some(Box::new(ast::Expr::Literal(ast::Literal::Str(
+                "ctx".to_string(),
+            )))),
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&cascade_expr),
+            HirExpr::Cascade {
+                context: Some(_),
+                ..
+            }
+        ));
+
+        let seek_expr = ast::Expr::Seek {
+            body: ast::Block {
+                stmts: vec![],
+                expr: Some(Box::new(ast::Expr::Literal(ast::Literal::Int(1)))),
+                span: sp(208),
+            },
+            catch_var: Some("err".to_string()),
+            catch_body: Some(ast::Block {
+                stmts: vec![],
+                expr: Some(Box::new(ast::Expr::Literal(ast::Literal::Int(0)))),
+                span: sp(209),
+            }),
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&seek_expr),
+            HirExpr::Seek {
+                catch_var: Some(_),
+                catch_body: Some(_),
+                ..
+            }
+        ));
+
+        let tide_expr = ast::Expr::Tide(Box::new(ast::Expr::Literal(ast::Literal::Int(9))));
+        assert!(matches!(lowerer.lower_expr(&tide_expr), HirExpr::Tide(..)));
+
+        let witness_expr = ast::Expr::WitnessNew(Box::new(ast::GenericArg::Type(ast_prim("i32"))));
+        assert!(matches!(
+            lowerer.lower_expr(&witness_expr),
+            HirExpr::WitnessNew(..)
         ));
 
         let binary = ast::Expr::Binary(
@@ -707,5 +1016,191 @@ mod tests {
             Box::new(ast::Expr::Literal(ast::Literal::Int(2))),
         );
         assert!(matches!(lowerer.lower_expr(&binary), HirExpr::Binary(..)));
+
+        let loop_expr = ast::Expr::Loop(ast::Block {
+            stmts: vec![
+                ast::Stmt::Expr(ast::Expr::Next),
+                ast::Stmt::Expr(ast::Expr::Break),
+            ],
+            expr: None,
+            span: sp(208),
+        });
+        assert!(matches!(
+            lowerer.lower_expr(&loop_expr),
+            HirExpr::Loop { .. }
+        ));
+        assert!(matches!(
+            lowerer.lower_expr(&ast::Expr::Break),
+            HirExpr::Break
+        ));
+        assert!(matches!(
+            lowerer.lower_expr(&ast::Expr::Next),
+            HirExpr::Next
+        ));
+
+        let each_expr = ast::Expr::Each {
+            var: "item".to_string(),
+            iter: Box::new(ast::Expr::Literal(ast::Literal::Int(10))),
+            body: ast::Block {
+                stmts: vec![],
+                expr: None,
+                span: sp(209),
+            },
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&each_expr),
+            HirExpr::Each { ref var, .. } if var == "item"
+        ));
+    }
+
+    #[test]
+    fn lower_stmt_and_expr_cover_remaining_hir_branches() {
+        let resolver = izel_resolve::Resolver::new(None);
+        let mut def_types = rustc_hash::FxHashMap::default();
+        let m_mut_span = Span::new(
+            izel_span::BytePos(10),
+            izel_span::BytePos(15),
+            izel_span::SourceId(0),
+        );
+        let m_lit_span = Span::new(
+            izel_span::BytePos(20),
+            izel_span::BytePos(25),
+            izel_span::SourceId(0),
+        );
+        let m_nonfn_span = Span::new(
+            izel_span::BytePos(30),
+            izel_span::BytePos(35),
+            izel_span::SourceId(0),
+        );
+        {
+            let mut map = resolver.def_ids.write().unwrap();
+            map.insert(m_mut_span, DefId(100));
+            map.insert(m_lit_span, DefId(101));
+            map.insert(m_nonfn_span, DefId(102));
+        }
+        def_types.insert(
+            DefId(100),
+            Type::Function {
+                params: vec![Type::Pointer(
+                    Box::new(Type::Prim(PrimType::I32)),
+                    true,
+                    izel_typeck::type_system::Lifetime::Static,
+                )],
+                ret: Box::new(Type::Prim(PrimType::I64)),
+                effects: izel_typeck::type_system::EffectSet::Concrete(vec![]),
+            },
+        );
+        def_types.insert(
+            DefId(101),
+            Type::Function {
+                params: vec![Type::Pointer(
+                    Box::new(Type::Prim(PrimType::I32)),
+                    false,
+                    izel_typeck::type_system::Lifetime::Static,
+                )],
+                ret: Box::new(Type::Prim(PrimType::Bool)),
+                effects: izel_typeck::type_system::EffectSet::Concrete(vec![]),
+            },
+        );
+        def_types.insert(DefId(102), Type::Prim(PrimType::I32));
+
+        let lowerer = HirLowerer::new(&resolver, &def_types);
+        let stmts = vec![
+            ast::Stmt::Let {
+                pat: ast::Pattern::Wildcard,
+                ty: None,
+                init: Some(ast::Expr::Path(vec![], vec![])),
+                span: Span::dummy(),
+            },
+            ast::Stmt::Expr(ast::Expr::Call(
+                Box::new(ast::Expr::Member(
+                    Box::new(ast::Expr::Ident("x".to_string(), Span::dummy())),
+                    "mut_m".to_string(),
+                    m_mut_span,
+                )),
+                vec![],
+            )),
+            ast::Stmt::Expr(ast::Expr::Call(
+                Box::new(ast::Expr::Member(
+                    Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+                    "lit_m".to_string(),
+                    m_lit_span,
+                )),
+                vec![],
+            )),
+            ast::Stmt::Expr(ast::Expr::Call(
+                Box::new(ast::Expr::Member(
+                    Box::new(ast::Expr::Ident("x".to_string(), Span::dummy())),
+                    "nonfn_m".to_string(),
+                    m_nonfn_span,
+                )),
+                vec![],
+            )),
+        ];
+        let body = ast::Block {
+            stmts,
+            expr: None,
+            span: Span::dummy(),
+        };
+        let forge = ast::Forge {
+            name: "f".to_string(),
+            name_span: Span::dummy(),
+            visibility: ast::Visibility::Open,
+            is_flow: false,
+            generic_params: vec![],
+            params: vec![],
+            ret_type: ast::Type::Prim("void".to_string()),
+            effects: vec![],
+            attributes: vec![],
+            requires: vec![],
+            ensures: vec![],
+            body: Some(body),
+            span: Span::dummy(),
+        };
+        let module = ast::Module {
+            items: vec![ast::Item::Forge(forge)],
+        };
+        let hir = lowerer.lower_module(&module);
+        assert_eq!(hir.items.len(), 1);
+
+        let idx_hir = lowerer.lower_expr(&ast::Expr::Index(
+            Box::new(ast::Expr::Ident("arr".to_string(), Span::dummy())),
+            Box::new(ast::Expr::Literal(ast::Literal::Int(0))),
+        ));
+        assert!(matches!(idx_hir, HirExpr::Call(_, _, _, _)));
+
+        let ptr_span = sp(900);
+        lowerer
+            .resolver
+            .def_ids
+            .write()
+            .unwrap()
+            .insert(ptr_span, DefId(88));
+        let mut ptr_def_types = rustc_hash::FxHashMap::default();
+        ptr_def_types.insert(
+            DefId(88),
+            Type::Pointer(
+                Box::new(Type::Prim(izel_typeck::type_system::PrimType::I32)),
+                false,
+                izel_typeck::type_system::Lifetime::Static,
+            ),
+        );
+        let ptr_lowerer = HirLowerer::new(lowerer.resolver, &ptr_def_types);
+        let ptr_member = ptr_lowerer.lower_expr(&ast::Expr::Member(
+            Box::new(ast::Expr::Ident("ptr".to_string(), ptr_span)),
+            "x".to_string(),
+            Span::dummy(),
+        ));
+        assert!(matches!(
+            ptr_member,
+            HirExpr::Call(_, ref args, _, _) if matches!(args.as_slice(), [HirExpr::Ident(..)])
+        ));
+
+        let lit_member = ptr_lowerer.lower_expr(&ast::Expr::Member(
+            Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            "x".to_string(),
+            Span::dummy(),
+        ));
+        assert!(matches!(lit_member, HirExpr::Call(..)));
     }
 }

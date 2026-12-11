@@ -427,3 +427,72 @@ fn eval_additional_branch_and_block_paths() {
     });
     assert_eq!(eval_expr(&unknown_init, &ctx), ConstValue::Unknown);
 }
+
+#[test]
+fn eval_assign_statement_paths() {
+    let ctx = HashMap::new();
+
+    // Valid assignment to declared variable
+    let valid_assign = Expr::Block(Block {
+        stmts: vec![
+            Stmt::Let {
+                pat: Pattern::Ident("x".to_string(), true, Span::dummy()),
+                ty: None,
+                init: Some(int(1)),
+                span: Span::dummy(),
+            },
+            Stmt::Assign {
+                target: Expr::Ident("x".to_string(), Span::dummy()),
+                expr: int(42),
+                span: Span::dummy(),
+            },
+        ],
+        expr: Some(Box::new(Expr::Ident("x".to_string(), Span::dummy()))),
+        span: Span::dummy(),
+    });
+    assert_eq!(eval_expr(&valid_assign, &ctx), ConstValue::Int(42));
+
+    // Assignment with unknown RHS
+    let unknown_rhs = Expr::Block(Block {
+        stmts: vec![
+            Stmt::Let {
+                pat: Pattern::Ident("x".to_string(), true, Span::dummy()),
+                ty: None,
+                init: Some(int(1)),
+                span: Span::dummy(),
+            },
+            Stmt::Assign {
+                target: Expr::Ident("x".to_string(), Span::dummy()),
+                expr: Expr::Ident("missing".to_string(), Span::dummy()),
+                span: Span::dummy(),
+            },
+        ],
+        expr: None,
+        span: Span::dummy(),
+    });
+    assert_eq!(eval_expr(&unknown_rhs, &ctx), ConstValue::Unknown);
+
+    // Assignment to undeclared variable
+    let undeclared = Expr::Block(Block {
+        stmts: vec![Stmt::Assign {
+            target: Expr::Ident("y".to_string(), Span::dummy()),
+            expr: int(5),
+            span: Span::dummy(),
+        }],
+        expr: None,
+        span: Span::dummy(),
+    });
+    assert_eq!(eval_expr(&undeclared, &ctx), ConstValue::Unknown);
+
+    // Assignment to non-ident target
+    let non_ident = Expr::Block(Block {
+        stmts: vec![Stmt::Assign {
+            target: int(1),
+            expr: int(5),
+            span: Span::dummy(),
+        }],
+        expr: None,
+        span: Span::dummy(),
+    });
+    assert_eq!(eval_expr(&non_ident, &ctx), ConstValue::Unknown);
+}

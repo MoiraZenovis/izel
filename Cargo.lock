@@ -93,6 +93,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
 
 [[package]]
+name = "bumpalo"
+version = "3.20.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+
+[[package]]
 name = "bytes"
 version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -493,7 +499,6 @@ dependencies = [
  "izel_lexer",
  "izel_parser",
  "izel_span",
- "rustc-hash",
 ]
 
 [[package]]
@@ -521,7 +526,6 @@ dependencies = [
  "izel_resolve",
  "izel_span",
  "izel_typeck",
- "tracing",
 ]
 
 [[package]]
@@ -570,6 +574,7 @@ dependencies = [
 name = "izel_fmt"
 version = "0.1.0"
 dependencies = [
+ "izel_ast_lower",
  "izel_lexer",
  "izel_parser",
  "izel_span",
@@ -586,7 +591,6 @@ dependencies = [
  "izel_span",
  "izel_typeck",
  "rustc-hash",
- "serde",
 ]
 
 [[package]]
@@ -594,6 +598,7 @@ name = "izel_integration_tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bumpalo",
  "izel_ast_lower",
  "izel_lexer",
  "izel_parser",
@@ -606,10 +611,8 @@ dependencies = [
 name = "izel_lexer"
 version = "0.1.0"
 dependencies = [
- "izel_diagnostics",
  "izel_span",
  "serde",
- "tracing",
 ]
 
 [[package]]
@@ -617,6 +620,8 @@ name = "izel_lint"
 version = "0.1.0"
 dependencies = [
  "izel_diagnostics",
+ "izel_parser",
+ "izel_span",
 ]
 
 [[package]]
@@ -662,15 +667,12 @@ dependencies = [
  "izel_diagnostics",
  "izel_lexer",
  "izel_span",
- "tracing",
 ]
 
 [[package]]
 name = "izel_pm"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "tracing",
  "winnow",
 ]
 
@@ -689,12 +691,10 @@ version = "0.1.0"
 name = "izel_resolve"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "izel_lexer",
  "izel_parser",
  "izel_span",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -702,8 +702,6 @@ name = "izel_session"
 version = "0.1.0"
 dependencies = [
  "clap",
- "izel_diagnostics",
- "izel_span",
  "serde",
 ]
 
@@ -723,7 +721,6 @@ version = "0.1.0"
 name = "izel_typeck"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "izel_ast_lower",
  "izel_diagnostics",
  "izel_lexer",
@@ -731,7 +728,6 @@ dependencies = [
  "izel_resolve",
  "izel_span",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]

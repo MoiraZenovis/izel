@@ -1,6 +1,20 @@
 use anyhow::Result;
 use clap::Parser;
 use izel_session::{Session, SessionOptions};
+use std::fmt::Write as _;
+
+fn emit_output(session: &Session, content: &str, banner: Option<&str>) -> Result<()> {
+    if let Some(output_path) = &session.options.output {
+        std::fs::write(output_path, content)?;
+        println!("Wrote output to {}", output_path.display());
+    } else if let Some(label) = banner {
+        println!("--- {} ---\n{}", label, content);
+        println!("---------------\n");
+    } else {
+        println!("{}", content);
+    }
+    Ok(())
+}
 
 fn main() -> Result<()> {
     let options = SessionOptions::parse();
@@ -24,8 +38,7 @@ fn main() -> Result<()> {
             }
             izel_session::Command::Deps { manifest_path } => {
                 let toml_str = std::fs::read_to_string(manifest_path)?;
-                let manifest =
-                    izel_pm::parse_manifest(&toml_str).map_err(|e| anyhow::anyhow!(e))?;
+                let manifest = izel_pm::parse_manifest(&toml_str).map_err(anyhow::Error::msg)?;
                 println!(
                     "Loaded manifest for package: {} v{}",
                     manifest.package.name, manifest.package.version
@@ -34,8 +47,21 @@ fn main() -> Result<()> {
                     &manifest.dependencies,
                     &manifest.registry,
                 )
-                .map_err(|e| anyhow::anyhow!(e))?;
+                .map_err(anyhow::Error::msg)?;
                 return Ok(());
+            }
+        }
+    }
+
+    let emit_kind = session.options.emit.as_deref();
+    if let Some(kind) = emit_kind {
+        match kind {
+            "tokens" | "cst" | "ast" | "hir" | "mir" | "llvm-ir" | "llvm" | "ir" => {}
+            other => {
+                anyhow::bail!(
+                    "Unsupported --emit target '{}'. Expected one of: tokens, cst, ast, hir, mir, llvm-ir",
+                    other
+                );
             }
         }
     }
@@ -60,9 +86,26 @@ fn main() -> Result<()> {
         }
     }
 
+    if emit_kind == Some("tokens") {
+        let rendered = format!("{:#?}", tokens);
+        emit_output(&session, &rendered, Some("Tokens"))?;
+        return Ok(());
+    }
+
     println!("Parsing CST...");
     let mut parser = izel_parser::Parser::new(tokens, source.to_string());
     let cst = parser.parse_source_file();
+
+    if emit_kind == Some("cst") {
+        let mut rendered = String::new();
+        format_cst(
+            &izel_parser::cst::SyntaxElement::Node(cst.clone()),
+            0,
+            &mut rendered,
+        );
+        emit_output(&session, &rendered, Some("CST"))?;
+        return Ok(());
+    }
 
     println!("Resolving symbols...");
     let base_path = std::path::Path::new(input_path)
@@ -73,7 +116,13 @@ fn main() -> Result<()> {
 
     println!("Desugaring AST...");
     let ast_lowerer = izel_ast_lower::Lowerer::new(&source);
-    let _ast = ast_lowerer.lower_module(&cst);
+    let ast = ast_lowerer.lower_module(&cst);
+
+    if emit_kind == Some("ast") {
+        let rendered = format!("{:#?}", ast);
+        emit_output(&session, &rendered, Some("AST"))?;
+        return Ok(());
+    }
 
     println!("Type checking...");
     let mut typeck = izel_typeck::TypeChecker::with_builtins();
@@ -91,7 +140,7 @@ fn main() -> Result<()> {
     // Drop the lock before calling typecheck, as it might draw more modules (though not currently)
     drop(loaded_csts);
 
-    typeck.check_project(&_ast, ast_modules);
+    typeck.check_project(&ast, ast_modules);
 
     if !typeck.diagnostics.is_empty() {
         let mut source_map = izel_span::SourceMap::default();
@@ -107,7 +156,7 @@ fn main() -> Result<()> {
     let mut all_hir_items = Vec::new();
 
     // Lower primary module
-    let primary_hir = hir_lowerer.lower_module(&_ast);
+    let primary_hir = hir_lowerer.lower_module(&ast);
     all_hir_items.extend(primary_hir.items);
 
     // Lower all loaded modules
@@ -125,6 +174,12 @@ fn main() -> Result<()> {
         items: all_hir_items,
     };
 
+    if emit_kind == Some("hir") {
+        let rendered = format!("{:#?}", hir_module);
+        emit_output(&session, &rendered, Some("HIR"))?;
+        return Ok(());
+    }
+
     println!("Borrow checking & lowering to MIR...");
     let mut mir_lowerer = izel_mir::lower::MirLowerer::new();
     mir_lowerer.check_contracts = session.options.check_contracts;
@@ -140,11 +195,17 @@ fn main() -> Result<()> {
         for item in items {
             match item {
                 izel_hir::HirItem::Forge(f) => {
-                    let mir = mir_lowerer.lower_forge(f);
+                    let mut mir = mir_lowerer.lower_forge(f);
                     if let Err(errors) = borrow_checker.check(&mir) {
                         for err in errors {
                             eprintln!("Borrow Check Error in '{}': {}", f.name, err);
                         }
+                    }
+                    if f.body.is_some() {
+                        izel_mir::optim::ConstFold::run(&mut mir);
+                        izel_mir::optim::PipelineFusion::run(&mut mir);
+                        izel_mir::optim::Licm::run(&mut mir);
+                        izel_mir::optim::Dce::run(&mut mir);
                     }
                     mir_bodies.insert(f.def_id, mir.clone());
                 }
@@ -163,13 +224,30 @@ fn main() -> Result<()> {
         &mut mir_bodies,
     );
 
+    if emit_kind == Some("mir") {
+        let rendered = format!("{:#?}", mir_bodies);
+        emit_output(&session, &rendered, Some("MIR"))?;
+        return Ok(());
+    }
+
     println!("Generating LLVM IR...");
     let context = inkwell::context::Context::create();
     let mut codegen = izel_codegen::Codegen::new(&context, "main", &source);
+    if let Some(triple) = &session.options.target {
+        if session.options.run {
+            anyhow::bail!(
+                "--run (JIT) cannot be combined with cross-compilation --target '{}'",
+                triple
+            );
+        }
+        codegen
+            .module
+            .set_triple(&inkwell::targets::TargetTriple::create(triple));
+    }
     codegen.gen_module(&hir_module, &mir_bodies)?;
 
-    println!("--- LLVM IR ---\n{}", codegen.emit_llvm_ir());
-    println!("---------------\n");
+    let ir = codegen.emit_llvm_ir();
+    emit_output(&session, &ir, Some("LLVM IR"))?;
 
     if session.options.run {
         codegen.run_jit()?;
@@ -178,20 +256,26 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
-fn print_cst(element: &izel_parser::cst::SyntaxElement, indent: usize) {
+fn format_cst(element: &izel_parser::cst::SyntaxElement, indent: usize, out: &mut String) {
     let space = "  ".repeat(indent);
     match element {
         izel_parser::cst::SyntaxElement::Node(node) => {
-            println!("{}{:?}", space, node.kind);
+            let _ = writeln!(out, "{}{:?}", space, node.kind);
             for child in &node.children {
-                print_cst(child, indent + 1);
+                format_cst(child, indent + 1, out);
             }
         }
         izel_parser::cst::SyntaxElement::Token(token) => {
-            println!("{}{:?}", space, token.kind);
+            let _ = writeln!(out, "{}{:?}", space, token.kind);
         }
     }
+}
+
+#[allow(dead_code)]
+fn print_cst(element: &izel_parser::cst::SyntaxElement, indent: usize) {
+    let mut out = String::new();
+    format_cst(element, indent, &mut out);
+    print!("{}", out);
 }
 
 #[cfg(test)]
@@ -200,6 +284,14 @@ mod tests {
     use izel_lexer::{Token, TokenKind};
     use izel_parser::cst::{NodeKind, SyntaxElement, SyntaxNode};
     use izel_span::Span;
+
+    #[test]
+    fn emit_output_prints_plain_content_when_no_banner_or_output() {
+        use super::*;
+        let opts = SessionOptions::parse_from(["izelc"]);
+        let session = Session::new(opts);
+        emit_output(&session, "plain", None).unwrap();
+    }
 
     #[test]
     fn print_cst_handles_node_and_token_variants() {

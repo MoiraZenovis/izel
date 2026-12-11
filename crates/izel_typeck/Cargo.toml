@@ -12,8 +12,6 @@ izel_resolve = { workspace = true }
 izel_parser = { workspace = true }
 rustc-hash = { workspace = true }
 izel_diagnostics = { workspace = true }
-anyhow = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 izel_lexer = { workspace = true }

@@ -339,7 +339,12 @@ impl Parser {
         children.push(SyntaxElement::Node(self.parse_type()));
         children.extend(self.eat_trivia());
 
-        children.extend(self.eat_trivia());
+        if self.current_kind() == TokenKind::For {
+            children.push(SyntaxElement::Token(self.bump()));
+            children.extend(self.eat_trivia());
+            children.push(SyntaxElement::Node(self.parse_type()));
+            children.extend(self.eat_trivia());
+        }
         if self.current_kind() == TokenKind::OpenBrace {
             children.push(SyntaxElement::Token(self.bump()));
             while self.current_kind() != TokenKind::CloseBrace
@@ -374,12 +379,14 @@ impl Parser {
                 while self.current_kind() != TokenKind::CloseParen
                     && self.current_kind() != TokenKind::Eof
                 {
+                    let start = self.pos;
                     children.push(SyntaxElement::Node(self.parse_pattern()));
                     children.extend(self.eat_trivia());
                     if self.current_kind() == TokenKind::Comma {
                         children.push(SyntaxElement::Token(self.bump()));
                         children.extend(self.eat_trivia());
                     }
+                    self.ensure_progress(start);
                 }
                 if self.current_kind() == TokenKind::CloseParen {
                     children.push(SyntaxElement::Token(self.bump()));
@@ -391,6 +398,7 @@ impl Parser {
                 while self.current_kind() != TokenKind::CloseBracket
                     && self.current_kind() != TokenKind::Eof
                 {
+                    let start = self.pos;
                     // Check for rest spread
                     if self.current_kind() == TokenKind::DotDot {
                         children.push(SyntaxElement::Token(self.bump())); // ...
@@ -406,6 +414,7 @@ impl Parser {
                         children.push(SyntaxElement::Token(self.bump()));
                         children.extend(self.eat_trivia());
                     }
+                    self.ensure_progress(start);
                 }
                 if self.current_kind() == TokenKind::CloseBracket {
                     children.push(SyntaxElement::Token(self.bump()));
@@ -443,6 +452,7 @@ impl Parser {
                             while self.current_kind() != TokenKind::CloseBrace
                                 && self.current_kind() != TokenKind::Eof
                             {
+                                let start = self.pos;
                                 // field logic
                                 children.push(SyntaxElement::Node(self.parse_pattern()));
                                 children.extend(self.eat_trivia());
@@ -450,6 +460,7 @@ impl Parser {
                                     children.push(SyntaxElement::Token(self.bump()));
                                     children.extend(self.eat_trivia());
                                 }
+                                self.ensure_progress(start);
                             }
                             if self.current_kind() == TokenKind::CloseBrace {
                                 children.push(SyntaxElement::Token(self.bump()));
@@ -462,12 +473,14 @@ impl Parser {
                         while self.current_kind() != TokenKind::CloseParen
                             && self.current_kind() != TokenKind::Eof
                         {
+                            let start = self.pos;
                             children.push(SyntaxElement::Node(self.parse_pattern()));
                             children.extend(self.eat_trivia());
                             if self.current_kind() == TokenKind::Comma {
                                 children.push(SyntaxElement::Token(self.bump()));
                                 children.extend(self.eat_trivia());
                             }
+                            self.ensure_progress(start);
                         }
                         if self.current_kind() == TokenKind::CloseParen {
                             children.push(SyntaxElement::Token(self.bump()));
@@ -569,13 +582,28 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_type()));
                 SyntaxNode::new(NodeKind::OptionalType, children)
             }
-            TokenKind::Star => {
+            TokenKind::Star | TokenKind::Ampersand | TokenKind::AmpersandTilde => {
                 children.push(SyntaxElement::Token(self.bump()));
                 if self.current_kind() == TokenKind::Tilde {
                     children.push(SyntaxElement::Token(self.bump()));
                 }
                 children.push(SyntaxElement::Node(self.parse_type()));
                 SyntaxNode::new(NodeKind::PointerType, children)
+            }
+            TokenKind::OpenBracket => {
+                children.push(SyntaxElement::Token(self.bump())); // [
+                children.extend(self.eat_trivia());
+                children.push(SyntaxElement::Node(self.parse_type()));
+                children.extend(self.eat_trivia());
+                if self.current_kind() == TokenKind::Semicolon {
+                    children.push(SyntaxElement::Token(self.bump()));
+                    children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+                    children.extend(self.eat_trivia());
+                }
+                if self.current_kind() == TokenKind::CloseBracket {
+                    children.push(SyntaxElement::Token(self.bump()));
+                }
+                SyntaxNode::new(NodeKind::SliceType, children)
             }
             TokenKind::Raw => self.parse_raw_expr(),
             _ => {
@@ -809,7 +837,18 @@ impl Parser {
 
             while self.current_kind() != close && self.current_kind() != TokenKind::Eof {
                 let start = self.pos;
-                let arg = self.parse_expr(Precedence::Comparison);
+                let arg = if matches!(
+                    self.current_kind(),
+                    TokenKind::Ampersand
+                        | TokenKind::AmpersandTilde
+                        | TokenKind::Star
+                        | TokenKind::Question
+                        | TokenKind::OpenBracket
+                ) {
+                    self.parse_type()
+                } else {
+                    self.parse_expr(Precedence::Comparison)
+                };
                 children.push(SyntaxElement::Node(SyntaxNode::new(
                     NodeKind::GenericArg,
                     vec![SyntaxElement::Node(arg)],
@@ -946,25 +985,9 @@ impl Parser {
                 vec![SyntaxElement::Node(self.parse_block())],
             ),
             _ => {
-                let is_plain_assign = if self.current_kind() == TokenKind::Ident {
-                    let mut offset = 1;
-                    while let Some(t) = self.tokens.get(self.pos + offset) {
-                        if t.kind == TokenKind::Whitespace || t.kind == TokenKind::Comment {
-                            offset += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    self.tokens
-                        .get(self.pos + offset)
-                        .is_some_and(|t| t.kind == TokenKind::Equal)
-                } else {
-                    false
-                };
-
-                if is_plain_assign {
-                    children.push(SyntaxElement::Token(self.bump())); // target ident
-                    children.extend(self.eat_trivia());
+                children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+                children.extend(self.eat_trivia());
+                if self.current_kind() == TokenKind::Equal {
                     children.push(SyntaxElement::Token(self.bump())); // =
                     children.extend(self.eat_trivia());
                     children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
@@ -974,9 +997,6 @@ impl Parser {
                     }
                     return SyntaxNode::new(NodeKind::AssignStmt, children);
                 }
-
-                children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
-                children.extend(self.eat_trivia());
                 if self.current_kind() == TokenKind::Semicolon {
                     children.push(SyntaxElement::Token(self.bump()));
                 }
@@ -1032,7 +1052,9 @@ impl Parser {
 
     pub fn parse_branch_expr(&mut self, mut children: Vec<SyntaxElement>) -> SyntaxNode {
         children.extend(self.eat_trivia());
-        children.push(SyntaxElement::Node(self.parse_expr(Precedence::Call)));
+        self.condition_expr_depth += 1;
+        children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+        self.condition_expr_depth -= 1;
         children.extend(self.eat_trivia());
         if self.current_kind() != TokenKind::OpenBrace {
             return SyntaxNode::new(NodeKind::BranchExpr, children);
@@ -1095,7 +1117,9 @@ impl Parser {
         if self.current_kind() == TokenKind::In {
             children.push(SyntaxElement::Token(self.bump()));
             children.extend(self.eat_trivia());
-            children.push(SyntaxElement::Node(self.parse_expr(Precedence::Call)));
+            self.condition_expr_depth += 1;
+            children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+            self.condition_expr_depth -= 1;
         }
         children.extend(self.eat_trivia());
         if self.current_kind() == TokenKind::OpenBrace {
@@ -1701,5 +1725,117 @@ draw std/io::*;
         assert_eq!(parser2.pos, 1);
         parser2.ensure_progress_at_or_before(0);
         assert_eq!(parser2.pos, 1);
+    }
+
+    #[test]
+    fn test_parse_missing_token_recovery_paths_for_remaining_lines() {
+        let snippets = [
+            "draw ;",
+            "macro ;",
+            "echo x ;",
+            "ward ;",
+            "shape ;",
+            "scroll ;",
+            "impl ;",
+            "forge f(x: i32 = 1 ; ) {}",
+            "forge f() ! { ; }",
+            "forge f() { x = 1 }",
+            "forge f() { given true ; }",
+            "forge f() { given true {} else ; }",
+            "forge f() { branch x { 1 => 2 ; }",
+            "forge f() { loop ; }",
+            "forge f() { each x y {} }",
+            "forge f() { bind ; }",
+            "forge f() { bind : i32 = 1; }",
+            "forge f() { let (a, b) = 1; }",
+            "forge f() { let [..;] = 1; }",
+            "forge f() { let [1, 2 ; = 1; }",
+            "forge f() { let Foo { ; } = 1; }",
+            "forge f() { let Foo { a ; = 1; }",
+            "forge f() { let Foo(a ; = 1; }",
+            "forge f() { let _ ; = 1; }",
+            "forge f() { match x { Foo(a ; => 1 } }",
+            "forge f() { [1, 2 ; }",
+            "forge f() { @; forge g() {} }",
+            "forge f() { #[;] forge g() {} }",
+            "type = i32;",
+            "forge f() { branch x { .123 => 1 } }",
+            "forge f() { branch x { (1, 2 ; => 1 } }",
+            "forge f() { branch x { Foo::123 => 1 } }",
+            "forge f() { branch x { Foo { a: 1 ; => 1 } }",
+            "dual ;",
+            "macro m($123) {}",
+            "forge f() { branch x { 1 => 2",
+            "forge f() { let = 1; }",
+            "forge f() { let x: i32 = 1; }",
+            "forge f() { |x }",
+            "@123 forge f() {}",
+            "#[123] forge f() {}",
+            "forge f<T: 123>() {}",
+            "static = 1;",
+            "static X = 1;",
+            "forge f() { bind |x",
+        ];
+
+        for src in snippets {
+            let mut lexer = izel_lexer::Lexer::new(src, izel_span::SourceId(0));
+            let mut tokens = Vec::new();
+            loop {
+                let tok = lexer.next_token();
+                let is_eof = tok.kind == TokenKind::Eof;
+                tokens.push(tok);
+                if is_eof {
+                    break;
+                }
+            }
+            let mut parser = Parser::new(tokens, src.to_string());
+            let _ = parser.parse_source_file();
+        }
+
+        // Direct helper calls for pattern/bind/effect/attr edge cases
+        let mut p_pat = Parser::new(vec![], "".to_string());
+        let _ = p_pat.parse_pattern();
+        for pat_src in ["~ ;", "Foo { a: 1"] {
+            let mut lexer = izel_lexer::Lexer::new(pat_src, izel_span::SourceId(0));
+            let mut toks = Vec::new();
+            loop {
+                let tok = lexer.next_token();
+                let is_eof = tok.kind == TokenKind::Eof;
+                toks.push(tok);
+                if is_eof {
+                    break;
+                }
+            }
+            let mut p = Parser::new(toks, pat_src.to_string());
+            let _ = p.parse_pattern();
+        }
+
+        let mut p_bind = Parser::new(vec![], "".to_string());
+        let _ = p_bind.parse_bind_expr(vec![]);
+
+        let mut p_eff = Parser::new(vec![], "".to_string());
+        let _ = p_eff.parse_effects();
+
+        let mut p_attr = Parser::new(vec![], "".to_string());
+        let _ = p_attr.parse_attribute();
+
+        let mut p_param = Parser::new(vec![], "".to_string());
+        let _ = p_param.parse_param();
+
+        for ty_src in ["[i32]", "[i32; 4]", "[i32", "&[i32]", "&~[i32]"] {
+            let mut lexer = izel_lexer::Lexer::new(ty_src, izel_span::SourceId(0));
+            let mut toks = Vec::new();
+            loop {
+                let tok = lexer.next_token();
+                let is_eof = tok.kind == TokenKind::Eof;
+                toks.push(tok);
+                if is_eof {
+                    break;
+                }
+            }
+            let mut p = Parser::new(toks, ty_src.to_string());
+            let node = p.parse_type();
+            assert!(!node.children.is_empty());
+        }
     }
 }

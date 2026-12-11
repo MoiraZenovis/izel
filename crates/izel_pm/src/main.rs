@@ -453,10 +453,9 @@ fn resolve_izel_entry_source() -> Result<PathBuf, String> {
     let manifest_path = cwd.join("Izel.toml");
     let mut candidates = Vec::new();
 
-    if let Ok(manifest_src) = fs::read_to_string(&manifest_path) {
-        if let Some(path) = parse_bin_path_from_manifest(&manifest_src) {
-            candidates.push(cwd.join(path));
-        }
+    let manifest_src = fs::read_to_string(&manifest_path).unwrap_or_default();
+    if let Some(path) = parse_bin_path_from_manifest(&manifest_src) {
+        candidates.push(cwd.join(path));
     }
 
     candidates.push(cwd.join("src/main.iz"));
@@ -479,10 +478,13 @@ fn resolve_izel_entry_source() -> Result<PathBuf, String> {
     ))
 }
 
-fn discover_izelc_candidates() -> Vec<String> {
+fn discover_izelc_candidates_with(
+    explicit: Option<&str>,
+    current_exe: Option<&Path>,
+) -> Vec<String> {
     let mut out = Vec::new();
 
-    if let Ok(explicit) = env::var("IZEL_PM_IZELC") {
+    if let Some(explicit) = explicit {
         let explicit = explicit.trim();
         if !explicit.is_empty() {
             out.push(explicit.to_string());
@@ -491,7 +493,7 @@ fn discover_izelc_candidates() -> Vec<String> {
 
     out.push("izelc".to_string());
 
-    if let Ok(current_exe) = env::current_exe() {
+    if let Some(current_exe) = current_exe {
         let sibling = current_exe.with_file_name("izelc");
         if sibling.exists() {
             out.push(sibling.to_string_lossy().to_string());
@@ -500,6 +502,12 @@ fn discover_izelc_candidates() -> Vec<String> {
 
     out.dedup();
     out
+}
+
+fn discover_izelc_candidates() -> Vec<String> {
+    let explicit = env::var("IZEL_PM_IZELC").ok();
+    let current_exe = env::current_exe().ok();
+    discover_izelc_candidates_with(explicit.as_deref(), current_exe.as_deref())
 }
 
 fn run_izelc(args: &[String]) -> Result<(), String> {
@@ -572,9 +580,7 @@ fn build_izel_project(
 }
 
 fn project_root_manifest_path() -> std::path::PathBuf {
-    env::current_dir()
-        .unwrap_or_else(|_| Path::new(".").to_path_buf())
-        .join("Izel.toml")
+    env::current_dir().unwrap_or_default().join("Izel.toml")
 }
 
 fn upsert_dependency(manifest_src: &str, section: &str, package: &str, value: &str) -> String {
@@ -1357,5 +1363,103 @@ mod tests {
         writable.set_mode(0o755);
         fs::set_permissions(&src, writable).expect("restore src permissions");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discover_izelc_candidates_handles_empty_explicit_and_existing_sibling() {
+        let dir = std::env::temp_dir().join(format!(
+            "izel-pm-cand-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let fake_exe = dir.join("izel");
+        let fake_izelc = dir.join("izelc");
+        fs::write(&fake_izelc, "").unwrap();
+
+        let with_sibling = super::discover_izelc_candidates_with(Some("  "), Some(&fake_exe));
+        assert_eq!(
+            with_sibling,
+            vec![
+                "izelc".to_string(),
+                fake_izelc.to_string_lossy().to_string()
+            ]
+        );
+        let none_cands = super::discover_izelc_candidates_with(None, None);
+        assert_eq!(none_cands, vec!["izelc".to_string()]);
+        let some_cands = super::discover_izelc_candidates_with(Some("/opt/izelc"), None);
+        assert_eq!(
+            some_cands,
+            vec!["/opt/izelc".to_string(), "izelc".to_string()]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_external_reports_signal_termination() {
+        let err = super::run_external("sh", &["-c".to_string(), "kill -9 $$".to_string()])
+            .expect_err("signal should fail");
+        assert!(err.contains("signal"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn parse_bin_path_and_upsert_dependency_cover_edge_paths() {
+        use super::{parse_bin_path_from_manifest, upsert_dependency};
+        let manifest = concat!(
+            "# comment\n",
+            "[package]\n",
+            "name = \"demo\"\n\n",
+            "[[bin]]\n",
+            "name = \"app\"\n",
+            "path = \"src/custom.iz\"\n",
+        );
+        assert_eq!(
+            parse_bin_path_from_manifest(manifest),
+            Some("src/custom.iz".to_string())
+        );
+        assert_eq!(
+            parse_bin_path_from_manifest("[package]\nname=\"x\"\n"),
+            None
+        );
+        assert_eq!(
+            parse_bin_path_from_manifest("[[bin]]\npath_no_eq\npath = \"\"\n"),
+            None
+        );
+
+        let base = "[dependencies]\nfoo = \"0.1.0\"\n\n[dev-dependencies]\nbar = \"0.2.0\"\n";
+        let updated = upsert_dependency(base, "dependencies", "foo", "\"1.0.0\"");
+        assert!(updated.contains("foo = \"1.0.0\""));
+        assert!(!updated.contains("foo = \"0.1.0\""));
+
+        let appended = upsert_dependency(
+            "[package]\nname = \"x\"",
+            "dependencies",
+            "baz",
+            "\"0.3.0\"",
+        );
+        assert!(appended.contains("[dependencies]\nbaz = \"0.3.0\""));
+
+        let appended_blank = upsert_dependency(
+            "[package]\nname = \"x\"\n\n",
+            "dependencies",
+            "qux",
+            "\"0.4.0\"",
+        );
+        assert!(appended_blank.contains("[dependencies]\nqux = \"0.4.0\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_external_handles_success_failure_and_missing_binary() {
+        use super::run_external;
+        assert!(run_external("true", &[]).is_ok());
+        let fail = run_external("false", &[]).expect_err("false should fail");
+        assert!(fail.contains("exited with status"));
+        let missing = run_external("izel_definitely_missing_bin_12345", &[])
+            .expect_err("missing binary should fail");
+        assert!(missing.contains("failed to run"));
     }
 }

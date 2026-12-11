@@ -41,10 +41,9 @@ impl<'a> Lowerer<'a> {
             NodeKind::WeaveDecl => results.push(ast::Item::Weave(self.lower_weave(node))),
             NodeKind::WardDecl => results.push(ast::Item::Ward(self.lower_ward(node))),
             NodeKind::DualDecl => {
-                if let Some((dual, generated_test)) = self.lower_dual(node) {
-                    results.push(ast::Item::Dual(dual));
-                    results.extend(generated_test);
-                }
+                let (dual, generated_test) = self.lower_dual(node);
+                results.push(ast::Item::Dual(dual));
+                results.extend(generated_test);
             }
             NodeKind::DrawDecl => results.push(ast::Item::Draw(self.lower_draw(node))),
             NodeKind::ImplBlock => results.push(ast::Item::Impl(self.lower_impl(node))),
@@ -377,7 +376,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn lower_dual(&self, node: &SyntaxNode) -> Option<(ast::Dual, Option<ast::Item>)> {
+    fn lower_dual(&self, node: &SyntaxNode) -> (ast::Dual, Option<ast::Item>) {
         let visibility = self.lower_visibility(node);
         let mut name = String::new();
         let mut generic_params = Vec::new();
@@ -438,7 +437,7 @@ impl<'a> Lowerer<'a> {
 
         let generated_test = elaboration::elaborate_dual(&mut dual);
 
-        Some((dual, generated_test))
+        (dual, generated_test)
     }
 
     fn lower_generic_params(&self, node: &SyntaxNode) -> Vec<ast::GenericParam> {
@@ -686,10 +685,8 @@ impl<'a> Lowerer<'a> {
                         SyntaxElement::Token(t) if t.kind == TokenKind::Equal => {
                             found_eq = true;
                         }
-                        SyntaxElement::Token(t) if !found_eq && t.kind == TokenKind::Ident => {
-                            let text =
-                                self.source[t.span.lo.0 as usize..t.span.hi.0 as usize].to_string();
-                            target = Some(ast::Expr::Ident(text, t.span));
+                        SyntaxElement::Node(n) if !found_eq => {
+                            target = Some(self.lower_expr(n));
                         }
                         SyntaxElement::Node(n) if found_eq => {
                             expr = Some(self.lower_expr(n));
@@ -739,12 +736,27 @@ impl<'a> Lowerer<'a> {
                 let mut ty = ast::Type::Error;
                 for child in &node.children {
                     match child {
-                        SyntaxElement::Token(t) if t.kind == TokenKind::Tilde => is_mut = true,
+                        SyntaxElement::Token(t)
+                            if t.kind == TokenKind::Tilde
+                                || t.kind == TokenKind::AmpersandTilde =>
+                        {
+                            is_mut = true
+                        }
                         SyntaxElement::Node(n) => ty = self.lower_type(n),
                         _ => {}
                     }
                 }
                 ast::Type::Pointer(Box::new(ty), is_mut)
+            }
+            NodeKind::SliceType => {
+                let mut inner = ast::Type::Error;
+                for child in &node.children {
+                    if let SyntaxElement::Node(n) = child {
+                        inner = self.lower_type(n);
+                        break;
+                    }
+                }
+                ast::Type::Slice(Box::new(inner))
             }
             NodeKind::CallExpr | NodeKind::Ident | NodeKind::PathExpr | NodeKind::Type => {
                 // Check if it's Witness<P> desugared or similar
@@ -814,8 +826,47 @@ impl<'a> Lowerer<'a> {
     }
 
     pub fn lower_pattern(&self, node: &SyntaxNode) -> ast::Pattern {
+        let mut is_or = false;
+        let mut is_variant_or_struct = false;
+        let mut is_variant = false;
+
+        for child in &node.children {
+            match child {
+                SyntaxElement::Token(tok)
+                    if matches!(tok.kind, TokenKind::Bar | TokenKind::Pipe) =>
+                {
+                    is_or = true;
+                }
+                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenBrace => {
+                    is_variant_or_struct = true;
+                }
+                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenParen => {
+                    is_variant = true;
+                }
+                _ => {}
+            }
+        }
+
+        if is_or {
+            let mut alternatives = Vec::new();
+            for child in &node.children {
+                if let SyntaxElement::Node(n) = child {
+                    if n.kind == NodeKind::Pattern {
+                        alternatives.push(self.lower_pattern(n));
+                    }
+                }
+            }
+            return ast::Pattern::Or(alternatives);
+        }
+
         let mut name = String::new();
-        let mut children_iter = node.children.iter();
+        let mut children_iter = node.children.iter().filter(|el| {
+            !matches!(
+                el,
+                SyntaxElement::Token(t)
+                    if matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)
+            )
+        });
 
         if let Some(SyntaxElement::Token(t)) = children_iter.next() {
             match t.kind {
@@ -832,7 +883,6 @@ impl<'a> Lowerer<'a> {
                 | TokenKind::True
                 | TokenKind::False
                 | TokenKind::Nil => {
-                    // Extract literal identically to lower_expr
                     let text = &self.source[t.span.lo.0 as usize..t.span.hi.0 as usize];
                     let lit = if matches!(t.kind, TokenKind::Int { .. }) {
                         ast::Literal::Int(text.replace("_", "").parse::<i128>().unwrap_or(0))
@@ -890,48 +940,15 @@ impl<'a> Lowerer<'a> {
                     let ident_span = t.span;
                     name =
                         self.source[ident_span.lo.0 as usize..ident_span.hi.0 as usize].to_string();
-                    if name == "_" {
-                        return ast::Pattern::Wildcard;
+                    if !is_variant && !is_variant_or_struct {
+                        if name == "_" {
+                            return ast::Pattern::Wildcard;
+                        }
+                        return ast::Pattern::Ident(name, false, ident_span);
                     }
-                    return ast::Pattern::Ident(name, false, ident_span);
                 }
                 _ => {}
             }
-        }
-
-        // Handle Or patterns, assuming length 3 (Token, Pipe, Token) via flattening in parser
-        // It's technically recursive, so let's check for Or pattern:
-        let mut alternatives = Vec::new();
-        let mut is_or = false;
-        let mut is_variant_or_struct = false;
-        let mut is_variant = false;
-
-        for child in &node.children {
-            match child {
-                SyntaxElement::Token(tok) if tok.kind == TokenKind::Pipe => {
-                    is_or = true;
-                }
-                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenBrace => {
-                    is_variant_or_struct = true;
-                }
-                SyntaxElement::Token(tok) if tok.kind == TokenKind::OpenParen => {
-                    is_variant = true;
-                }
-                _ => {}
-            }
-        }
-
-        if is_or {
-            for child in &node.children {
-                if let SyntaxElement::Node(n) = child {
-                    if n.kind == NodeKind::Pattern {
-                        alternatives.push(self.lower_pattern(n));
-                    }
-                }
-            }
-            // Because of simplifed parser, the first pat is basically the ident/literal before Pipe,
-            // but the parser grouped the later half. For brevity:
-            return ast::Pattern::Or(alternatives);
         }
 
         if is_variant {
@@ -948,7 +965,6 @@ impl<'a> Lowerer<'a> {
 
         if is_variant_or_struct {
             let fields = Vec::new();
-            // highly simplified, assuming standard parsing
             return ast::Pattern::Struct {
                 path: ast::Type::Prim(name),
                 fields,
@@ -1190,8 +1206,8 @@ impl<'a> Lowerer<'a> {
                     }
                 }
 
-                for i in 1..node.children.len() {
-                    if let SyntaxElement::Node(n) = &node.children[i] {
+                for child in node.children.iter().skip(1) {
+                    if let SyntaxElement::Node(n) = child {
                         if n.kind == NodeKind::Arg {
                             args.push(self.lower_arg(n));
                         } else if n.kind != NodeKind::GenericArgs {
@@ -1206,13 +1222,28 @@ impl<'a> Lowerer<'a> {
                 }
                 ast::Expr::Call(Box::new(target), args)
             }
+            NodeKind::IndexExpr => {
+                let mut nodes = node.children.iter().filter_map(|c| match c {
+                    SyntaxElement::Node(n) => Some(n),
+                    _ => None,
+                });
+                let base = nodes
+                    .next()
+                    .map(|n| self.lower_expr(n))
+                    .unwrap_or(ast::Expr::Literal(ast::Literal::Nil));
+                let index = nodes
+                    .next()
+                    .map(|n| self.lower_expr(n))
+                    .unwrap_or(ast::Expr::Literal(ast::Literal::Nil));
+                ast::Expr::Index(Box::new(base), Box::new(index))
+            }
             NodeKind::MemberExpr => {
                 let target = self.lower_element(&node.children[0]);
                 let mut name = String::new();
                 let mut is_optional = false;
                 for child in &node.children {
                     if let SyntaxElement::Token(t) = child {
-                        if t.kind == TokenKind::Ident {
+                        if self.is_naming_ident(t.kind) {
                             name =
                                 self.source[t.span.lo.0 as usize..t.span.hi.0 as usize].to_string();
                         } else if t.kind == TokenKind::Question {
@@ -1287,6 +1318,8 @@ impl<'a> Lowerer<'a> {
                     else_expr,
                 }
             }
+            NodeKind::BreakExpr => ast::Expr::Break,
+            NodeKind::NextExpr => ast::Expr::Next,
             NodeKind::LoopExpr => {
                 let mut body = None;
                 for child in &node.children {
@@ -1526,10 +1559,18 @@ impl<'a> Lowerer<'a> {
                 }
             }
             NodeKind::BranchExpr => {
-                let target = self.lower_element(&node.children[0]);
+                let mut i = 0;
+                let mut target = ast::Expr::Literal(ast::Literal::Nil);
+                while i < node.children.len() {
+                    if let SyntaxElement::Node(n) = &node.children[i] {
+                        target = self.lower_expr(n);
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
                 let mut arms = Vec::new();
 
-                let mut i = 1;
                 while i < node.children.len() {
                     let mut pat = ast::Pattern::Wildcard;
                     let mut guard = None;
@@ -1545,23 +1586,17 @@ impl<'a> Lowerer<'a> {
                         continue;
                     }
 
-                    if let Some(SyntaxElement::Node(n)) = node.children.get(i) {
-                        let mut peek = i;
-                        let mut has_guard = false;
-                        while peek < node.children.len() {
-                            if let SyntaxElement::Token(t) = &node.children[peek] {
-                                if t.kind == TokenKind::FatArrow {
-                                    break;
-                                }
-                            } else if let SyntaxElement::Node(_) = &node.children[peek] {
-                                has_guard = true;
+                    while i < node.children.len() {
+                        match &node.children[i] {
+                            SyntaxElement::Token(t) if t.kind == TokenKind::FatArrow => {
+                                i += 1;
+                                break;
                             }
-                            peek += 1;
-                        }
-
-                        if has_guard {
-                            guard = Some(self.lower_expr(n));
-                            i += 1;
+                            SyntaxElement::Node(n) => {
+                                guard = Some(self.lower_expr(n));
+                                i += 1;
+                            }
+                            _ => i += 1,
                         }
                     }
 
@@ -1575,8 +1610,6 @@ impl<'a> Lowerer<'a> {
                         if let SyntaxElement::Node(n) = &node.children[i] {
                             body = self.lower_expr(n);
                             i += 1;
-                            // We don't break immediately, we might have multiple nodes?! No, one body expr
-                            // Actually break is safe because body is one parsed Expression.
                             break;
                         }
                         i += 1;
@@ -1664,7 +1697,12 @@ impl<'a> Lowerer<'a> {
                         if let SyntaxElement::Node(arg_node) = gc {
                             if matches!(
                                 arg_node.kind,
-                                NodeKind::Ident | NodeKind::PathExpr | NodeKind::Type
+                                NodeKind::Ident
+                                    | NodeKind::PathExpr
+                                    | NodeKind::Type
+                                    | NodeKind::PointerType
+                                    | NodeKind::OptionalType
+                                    | NodeKind::SliceType
                             ) {
                                 args.push(ast::GenericArg::Type(self.lower_type(arg_node)));
                             } else {
@@ -1901,6 +1939,9 @@ impl<'a> Lowerer<'a> {
                 }
                 SyntaxElement::Node(n)
                     if n.kind == NodeKind::Type
+                        || n.kind == NodeKind::Ident
+                        || n.kind == NodeKind::PathExpr
+                        || n.kind == NodeKind::SliceType
                         || n.kind == NodeKind::PointerType
                         || n.kind == NodeKind::OptionalType =>
                 {
@@ -2163,6 +2204,10 @@ impl<'a> Lowerer<'a> {
                 Box::new(self.substitute_expr(base, subst)),
                 name.clone(),
                 *span,
+            ),
+            ast::Expr::Index(base, index) => ast::Expr::Index(
+                Box::new(self.substitute_expr(base, subst)),
+                Box::new(self.substitute_expr(index, subst)),
             ),
             ast::Expr::Block(block) => ast::Expr::Block(self.substitute_block(block, subst)),
             ast::Expr::Given {
@@ -2721,15 +2766,13 @@ mod tests {
                     })
                     .filter(|f| matches!(f.name.as_str(), "encode" | "decode"))
                 {
-                    for eff in &f.effects {
-                        if !expected_effects.contains(eff) {
-                            expected_effects.push(eff.clone());
-                        }
-                    }
+                    expected_effects.extend(f.effects.iter().cloned());
                 }
             }
         }
 
+        expected_effects.sort();
+        expected_effects.dedup();
         let mut has_test = false;
         for item in items {
             if let ast::Item::Forge(f) = item {
@@ -2883,14 +2926,11 @@ mod tests {
         let mut items = draw_lowerer.lower_item(&draw_cst);
 
         let first_item = items.remove(0);
-        assert!(matches!(first_item, ast::Item::Draw(_)));
-        let mut draw_opt = None;
-        if let ast::Item::Draw(d) = first_item {
-            draw_opt = Some(d);
-        }
-        let draw = draw_opt.expect("expected draw item");
-        assert_eq!(draw.path, vec!["std".to_string(), "io".to_string()]);
-        assert!(draw.is_wildcard);
+        assert!(matches!(
+            first_item,
+            ast::Item::Draw(ref draw)
+                if draw.path == vec!["std".to_string(), "io".to_string()] && draw.is_wildcard
+        ));
 
         let lower_opt = Lowerer::new("?i32");
         let opt = lower_opt.lower_type(&parse_type_node("?i32"));
@@ -2959,6 +2999,15 @@ mod tests {
         let wildcard_lowerer = Lowerer::new("_");
         let wildcard = wildcard_lowerer.lower_pattern(&parse_pattern_node("_"));
         assert!(matches!(wildcard, ast::Pattern::Wildcard));
+
+        let variant_lowerer = Lowerer::new("  Some(node)");
+        let variant = variant_lowerer.lower_pattern(&parse_pattern_node("  Some(node)"));
+        assert!(matches!(
+            variant,
+            ast::Pattern::Variant(ref name, ref args)
+                if name == "Some"
+                    && matches!(args.as_slice(), [ast::Pattern::Ident(n, false, _)] if n == "node")
+        ));
     }
 
     #[test]
@@ -3581,7 +3630,7 @@ mod tests {
             NodeKind::Pattern,
             vec![
                 SyntaxElement::Node(pat_a.clone()),
-                SyntaxElement::Token(mk_token(TokenKind::Pipe, 0, 0)),
+                SyntaxElement::Token(mk_token(TokenKind::Bar, 0, 0)),
                 SyntaxElement::Node(pat_b.clone()),
             ],
         );
@@ -4352,7 +4401,7 @@ mod tests {
             NodeKind::Pattern,
             vec![
                 SyntaxElement::Node(p1),
-                SyntaxElement::Token(mk_token(TokenKind::Pipe, 0, 0)),
+                SyntaxElement::Token(mk_token(TokenKind::Bar, 0, 0)),
                 SyntaxElement::Node(p2),
             ],
         );
@@ -4601,5 +4650,382 @@ mod tests {
         );
         let (_, token_arg_args) = lowerer.lower_macro_call(&macro_call_with_token_arg);
         assert_eq!(token_arg_args.len(), 1);
+    }
+
+    #[test]
+    fn lower_cascade_10_level_chain_and_custom_message_override() {
+        fn lower_expr_src(src: &str) -> ast::Expr {
+            let tokens = tokenize(src);
+            let mut parser = Parser::new(tokens, src.to_string());
+            parser.source = src.to_string();
+            let cst = parser.parse_source_file();
+            let mut module = Lowerer::new(src).lower_module(&cst);
+            let item = module.items.remove(0);
+            let ast::Item::Forge(f) = item else { panic!() };
+            *f.body.expect("body").expr.expect("expr")
+        }
+
+        // Build a 10-level deep `!` cascade chain and verify all 10 levels lower.
+        let lowered_chain = lower_expr_src("forge f() { leaf!!!!!!!!!! }");
+        let mut depth = 0;
+        let mut cursor = &lowered_chain;
+        while let ast::Expr::Cascade { expr, context } = cursor {
+            assert!(context.is_none());
+            depth += 1;
+            cursor = expr;
+        }
+        assert_eq!(depth, 10);
+
+        // Verify `result! or "custom"` overrides the cascade context at that level.
+        let override_expr = lower_expr_src(r#"forge f() { result! or "custom" }"#);
+        assert!(matches!(
+            override_expr,
+            ast::Expr::Cascade { ref expr, context: Some(ref ctx) }
+                if matches!(&**expr, ast::Expr::Ident(name, _) if name == "result")
+                    && matches!(&**ctx, ast::Expr::Literal(ast::Literal::Str(msg)) if msg == "\"custom\"")
+        ));
+    }
+
+    #[test]
+    fn test_lower_remaining_edge_cases_and_macro_assign_subst() {
+        let dummy = SyntaxNode::new(NodeKind::Error, vec![]);
+        let tok = |k: TokenKind| {
+            SyntaxElement::Token(izel_lexer::Token {
+                kind: k,
+                span: Span::dummy(),
+            })
+        };
+
+        // 1. Effectful dual in lower_module -> line 47
+        let src_dual = "dual Codec { forge encode() ! io {} forge decode() ! io {} }";
+        let mut lx = izel_lexer::Lexer::new(src_dual, izel_span::SourceId(0));
+        let mut toks = vec![];
+        loop {
+            let t = lx.next_token();
+            let eof = t.kind == TokenKind::Eof;
+            toks.push(t);
+            if eof {
+                break;
+            }
+        }
+        let cst = izel_parser::Parser::new(toks, src_dual.to_string()).parse_source_file();
+        let lowerer = Lowerer::new(src_dual);
+        let module = lowerer.lower_module(&cst);
+        assert!(module.items.len() >= 2);
+
+        // 2. Macro with Stmt::Assign substitution -> lines 2133-2137
+        let mut subst = std::collections::HashMap::default();
+        subst.insert(
+            "x".to_string(),
+            ast::Expr::Ident("y".to_string(), Span::dummy()),
+        );
+        let assign_stmt = ast::Stmt::Assign {
+            target: ast::Expr::Ident("x".to_string(), Span::dummy()),
+            expr: ast::Expr::Ident("x".to_string(), Span::dummy()),
+            span: Span::dummy(),
+        };
+        let sub_stmt = lowerer.substitute_stmt(&assign_stmt, &subst);
+        assert!(matches!(sub_stmt, ast::Stmt::Assign { .. }));
+
+        // 3. Branch arm with guard + duplicate effects + weave parent
+        let src_misc = "
+            weave Child : Parent1, Parent2 { forge req(); }
+            forge test_branch(x: i32) -> i32 ! io, io {
+                branch x {
+                    1 if true => 10,
+                    _ => 20,
+                }
+            }
+        ";
+        let mut lx2 = izel_lexer::Lexer::new(src_misc, izel_span::SourceId(0));
+        let mut toks2 = vec![];
+        loop {
+            let t = lx2.next_token();
+            let eof = t.kind == TokenKind::Eof;
+            toks2.push(t);
+            if eof {
+                break;
+            }
+        }
+        let cst2 = izel_parser::Parser::new(toks2, src_misc.to_string()).parse_source_file();
+        let lowerer2 = Lowerer::new(src_misc);
+        let _ = lowerer2.lower_module(&cst2);
+
+        // 4. Manual CST nodes with unexpected dummy children to hit fallback/false branches
+        let _ = lowerer.lower_dual(&SyntaxNode::new(
+            NodeKind::DualDecl,
+            vec![
+                SyntaxElement::Node(dummy.clone()),
+                SyntaxElement::Node(SyntaxNode::new(
+                    NodeKind::GenericParams,
+                    vec![SyntaxElement::Node(dummy.clone())],
+                )),
+            ],
+        ));
+        let _ = lowerer.lower_stmt(&SyntaxNode::new(
+            NodeKind::LetStmt,
+            vec![SyntaxElement::Node(dummy.clone())],
+        ));
+        let _ = lowerer.lower_type(&SyntaxNode::new(
+            NodeKind::Type,
+            vec![
+                SyntaxElement::Node(SyntaxNode::new(
+                    NodeKind::Ident,
+                    vec![tok(TokenKind::Ident)],
+                )),
+                SyntaxElement::Node(SyntaxNode::new(
+                    NodeKind::Type,
+                    vec![tok(TokenKind::Star), tok(TokenKind::Ident)],
+                )),
+            ],
+        ));
+        let _ = lowerer.lower_pattern(&SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![
+                tok(TokenKind::OpenParen),
+                SyntaxElement::Node(dummy.clone()),
+                tok(TokenKind::CloseParen),
+            ],
+        ));
+        let _ = lowerer.lower_pattern(&SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![tok(TokenKind::Bar), SyntaxElement::Node(dummy.clone())],
+        ));
+        let _ = lowerer.lower_pattern(&SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![
+                tok(TokenKind::Ident),
+                tok(TokenKind::OpenParen),
+                SyntaxElement::Node(dummy.clone()),
+                tok(TokenKind::CloseParen),
+            ],
+        ));
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::CascadeExpr,
+            vec![
+                SyntaxElement::Node(dummy.clone()),
+                SyntaxElement::Node(dummy.clone()),
+            ],
+        ));
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::StructLiteral,
+            vec![SyntaxElement::Node(dummy.clone())],
+        ));
+        assert_eq!(
+            lowerer.lower_expr(&SyntaxNode::new(NodeKind::NextExpr, vec![])),
+            ast::Expr::Next
+        );
+        assert_eq!(
+            lowerer.lower_expr(&SyntaxNode::new(NodeKind::BreakExpr, vec![])),
+            ast::Expr::Break
+        );
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::LoopExpr,
+            vec![tok(TokenKind::Loop), SyntaxElement::Node(dummy.clone())],
+        ));
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::WhileExpr,
+            vec![
+                tok(TokenKind::While),
+                SyntaxElement::Node(dummy.clone()),
+                SyntaxElement::Node(dummy.clone()),
+            ],
+        ));
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::EachExpr,
+            vec![
+                tok(TokenKind::Each),
+                SyntaxElement::Node(SyntaxNode::new(
+                    NodeKind::Literal,
+                    vec![tok(TokenKind::Int {
+                        base: izel_lexer::Base::Decimal,
+                        empty_int: false,
+                    })],
+                )),
+                tok(TokenKind::In),
+                SyntaxElement::Node(dummy.clone()),
+            ],
+        ));
+        let _ = lowerer.lower_variant(&SyntaxNode::new(
+            NodeKind::Variant,
+            vec![
+                tok(TokenKind::Ident),
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::Field, vec![])),
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::Field, vec![])),
+            ],
+        ));
+        let _ = lowerer.lower_shape(&SyntaxNode::new(
+            NodeKind::ShapeDecl,
+            vec![
+                tok(TokenKind::Shape),
+                tok(TokenKind::Ident),
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::Field, vec![])),
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::Field, vec![])),
+            ],
+        ));
+        let _ = lowerer.lower_alias(&SyntaxNode::new(
+            NodeKind::TypeAlias,
+            vec![SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::Attributes,
+                vec![],
+            ))],
+        ));
+        let _ = lowerer.lower_type(&SyntaxNode::new(
+            NodeKind::Type,
+            vec![SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::Ident,
+                vec![tok(TokenKind::Star)],
+            ))],
+        ));
+        // Empty DualDecl -> lower_dual returns None (line 47)
+        let _ = lowerer.lower_item(&SyntaxNode::new(NodeKind::DualDecl, vec![]));
+        // BridgeDecl with unexpected node (line 212)
+        let _ = lowerer.lower_bridge(&SyntaxNode::new(
+            NodeKind::BridgeDecl,
+            vec![SyntaxElement::Node(dummy.clone())],
+        ));
+        // DualDecl with Attributes (line 400)
+        let _ = lowerer.lower_dual(&SyntaxNode::new(
+            NodeKind::DualDecl,
+            vec![SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::Attributes,
+                vec![],
+            ))],
+        ));
+        // ScrollDecl and ShapeDecl with Attributes (lines 1697, 1751)
+        let _ = lowerer.lower_scroll(&SyntaxNode::new(
+            NodeKind::ScrollDecl,
+            vec![SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::Attributes,
+                vec![],
+            ))],
+        ));
+        let _ = lowerer.lower_shape(&SyntaxNode::new(
+            NodeKind::ShapeDecl,
+            vec![SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::Attributes,
+                vec![],
+            ))],
+        ));
+        // lower_pattern with nested NodeKind::Pattern in Or and Variant (lines 929, 943)
+        let pat_inner = SyntaxElement::Node(SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![tok(TokenKind::Ident)],
+        ));
+        let _ = lowerer.lower_pattern(&SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![tok(TokenKind::Bar), pat_inner.clone()],
+        ));
+        let _ = lowerer.lower_pattern(&SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![
+                tok(TokenKind::Ident),
+                tok(TokenKind::OpenParen),
+                pat_inner,
+                tok(TokenKind::CloseParen),
+            ],
+        ));
+        // CallExpr with GenericArgs child (line 1204)
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::CallExpr,
+            vec![
+                SyntaxElement::Node(dummy.clone()),
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::GenericArgs, vec![])),
+            ],
+        ));
+        // BranchExpr with Node guard before FatArrow (lines 1558, 1565)
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::BranchExpr,
+            vec![
+                SyntaxElement::Node(dummy.clone()),
+                SyntaxElement::Node(SyntaxNode::new(
+                    NodeKind::Pattern,
+                    vec![tok(TokenKind::Ident)],
+                )),
+                SyntaxElement::Node(dummy.clone()),
+                tok(TokenKind::FatArrow),
+                SyntaxElement::Node(dummy.clone()),
+            ],
+        ));
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::BranchExpr,
+            vec![
+                SyntaxElement::Node(dummy.clone()),
+                SyntaxElement::Node(dummy.clone()),
+                tok(TokenKind::FatArrow),
+                tok(TokenKind::Comma),
+            ],
+        ));
+        let _ = lowerer.lower_type(&SyntaxNode::new(
+            NodeKind::Type,
+            vec![SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::PathExpr,
+                vec![],
+            ))],
+        ));
+        let _ = lowerer.lower_weave(&SyntaxNode::new(
+            NodeKind::WeaveDecl,
+            vec![
+                tok(TokenKind::Ident),
+                tok(TokenKind::Colon),
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::Type, vec![tok(TokenKind::Ident)])),
+            ],
+        ));
+        let _ = lowerer.lower_expr(&SyntaxNode::new(
+            NodeKind::CascadeExpr,
+            vec![tok(TokenKind::Bang), SyntaxElement::Node(dummy.clone())],
+        ));
+        let _ = lowerer.lower_pattern(&SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![SyntaxElement::Node(dummy.clone()), tok(TokenKind::Bar)],
+        ));
+        let _ = lowerer.lower_pattern(&SyntaxNode::new(
+            NodeKind::Pattern,
+            vec![
+                SyntaxElement::Node(dummy.clone()),
+                tok(TokenKind::OpenParen),
+                SyntaxElement::Node(dummy.clone()),
+                tok(TokenKind::CloseParen),
+            ],
+        ));
+        let tok_nonempty = SyntaxElement::Token(izel_lexer::Token {
+            kind: TokenKind::Ident,
+            span: Span::new(
+                izel_span::BytePos(0),
+                izel_span::BytePos(1),
+                izel_span::SourceId(0),
+            ),
+        });
+        let _ = lowerer.lower_weave(&SyntaxNode::new(
+            NodeKind::WeaveDecl,
+            vec![
+                tok_nonempty,
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::Type, vec![tok(TokenKind::Ident)])),
+            ],
+        ));
+        // WeaveDecl with Type node when found_colon is false and name is already non-empty (line 1810)
+        let _ = lowerer.lower_weave(&SyntaxNode::new(
+            NodeKind::WeaveDecl,
+            vec![
+                tok(TokenKind::Ident),
+                SyntaxElement::Node(SyntaxNode::new(NodeKind::Type, vec![tok(TokenKind::Ident)])),
+            ],
+        ));
+        let _ = lowerer.lower_attributes(&SyntaxNode::new(
+            NodeKind::Attributes,
+            vec![SyntaxElement::Node(dummy)],
+        ));
+
+        let mut subst = std::collections::HashMap::new();
+        subst.insert("N".to_string(), ast::Expr::Literal(ast::Literal::Int(1)));
+        let idx_expr = ast::Expr::Index(
+            Box::new(ast::Expr::Ident(
+                "arr".to_string(),
+                izel_span::Span::dummy(),
+            )),
+            Box::new(ast::Expr::Literal(ast::Literal::Int(0))),
+        );
+        let lowered_idx = lowerer.substitute_expr(&idx_expr, &subst);
+        assert!(matches!(lowered_idx, ast::Expr::Index(_, _)));
     }
 }

@@ -1,5 +1,5 @@
 use izel_borrow::BorrowChecker;
-use izel_mir::{Constant, Instruction, Local, LocalData, MirBody, Operand, Rvalue};
+use izel_mir::{Constant, Instruction, Local, LocalData, MirBody, Operand, Rvalue, Terminator};
 use izel_typeck::type_system::{PrimType, Type};
 
 #[test]
@@ -368,4 +368,420 @@ fn borrow_checker_reports_copy_of_non_copyable_type() {
     assert!(errors
         .iter()
         .any(|e| e.contains("Cannot copy non-copyable type")));
+}
+
+#[test]
+fn borrow_checker_rejects_returning_reference_to_local() {
+    let mut mir = MirBody::new();
+    mir.arg_count = 1;
+    let param = Local(0);
+    let local_val = Local(1);
+    let ref_local = Local(2);
+    let copied_ref = Local(3);
+
+    mir.locals.push(LocalData {
+        name: "param".to_string(),
+        ty: Type::Prim(izel_typeck::type_system::PrimType::I32),
+    });
+    mir.locals.push(LocalData {
+        name: "local_val".to_string(),
+        ty: Type::Prim(izel_typeck::type_system::PrimType::I32),
+    });
+    mir.locals.push(LocalData {
+        name: "ref_local".to_string(),
+        ty: Type::Pointer(
+            Box::new(Type::Prim(izel_typeck::type_system::PrimType::I32)),
+            false,
+            izel_typeck::type_system::Lifetime::Anonymous(0),
+        ),
+    });
+    mir.locals.push(LocalData {
+        name: "copied_ref".to_string(),
+        ty: Type::Pointer(
+            Box::new(Type::Prim(izel_typeck::type_system::PrimType::I32)),
+            false,
+            izel_typeck::type_system::Lifetime::Anonymous(0),
+        ),
+    });
+
+    let bb = mir.blocks.node_weight_mut(mir.entry).unwrap();
+    bb.instructions.push(Instruction::Assign(
+        local_val,
+        Rvalue::Use(Operand::Constant(Constant::Int(42))),
+    ));
+    bb.instructions.push(Instruction::Assign(
+        ref_local,
+        Rvalue::Ref(local_val, false),
+    ));
+    bb.instructions.push(Instruction::Assign(
+        copied_ref,
+        Rvalue::Use(Operand::Copy(ref_local)),
+    ));
+    bb.terminator = Some(Terminator::Return(Some(Operand::Copy(copied_ref))));
+
+    let mut checker = BorrowChecker::new();
+    let errors = checker
+        .check(&mir)
+        .expect_err("returning reference to local variable should be rejected");
+    assert!(errors
+        .iter()
+        .any(|e| e.contains("Cannot return reference to local variable: local_val")));
+
+    // Returning a reference to a parameter (index < arg_count) is permitted.
+    let mut ok_mir = MirBody::new();
+    ok_mir.arg_count = 1;
+    ok_mir.locals.push(LocalData {
+        name: "param".to_string(),
+        ty: Type::Prim(izel_typeck::type_system::PrimType::I32),
+    });
+    ok_mir.locals.push(LocalData {
+        name: "ref_param".to_string(),
+        ty: Type::Pointer(
+            Box::new(Type::Prim(izel_typeck::type_system::PrimType::I32)),
+            false,
+            izel_typeck::type_system::Lifetime::Anonymous(0),
+        ),
+    });
+    let ok_bb = ok_mir.blocks.node_weight_mut(ok_mir.entry).unwrap();
+    ok_bb
+        .instructions
+        .push(Instruction::Assign(Local(1), Rvalue::Ref(param, false)));
+    ok_bb.terminator = Some(Terminator::Return(Some(Operand::Move(Local(1)))));
+
+    let mut ok_checker = BorrowChecker::new();
+    assert!(ok_checker.check(&ok_mir).is_ok());
+}
+
+#[test]
+fn borrow_checker_rejects_reuse_after_move_out_of_shape_field() {
+    let mut mir = MirBody::new();
+    let shape_field = Local(0);
+    let moved_to = Local(1);
+    let second_use = Local(2);
+
+    mir.locals.push(LocalData {
+        name: "user.name".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(42)),
+    });
+    mir.locals.push(LocalData {
+        name: "moved_to".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(42)),
+    });
+    mir.locals.push(LocalData {
+        name: "second_use".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(42)),
+    });
+
+    let bb = mir.blocks.node_weight_mut(mir.entry).unwrap();
+    bb.instructions.push(Instruction::Assign(
+        shape_field,
+        Rvalue::Use(Operand::Constant(Constant::Str("izel".to_string()))),
+    ));
+    bb.instructions.push(Instruction::Assign(
+        moved_to,
+        Rvalue::Use(Operand::Move(shape_field)),
+    ));
+    bb.instructions.push(Instruction::Assign(
+        second_use,
+        Rvalue::Use(Operand::Move(shape_field)),
+    ));
+
+    let mut checker = BorrowChecker::new();
+    let errors = checker
+        .check(&mir)
+        .expect_err("reusing moved shape field should be rejected");
+    assert!(errors
+        .iter()
+        .any(|e| e.contains("Use of uninitialized or moved variable: user.name")));
+}
+
+#[test]
+fn borrow_checker_rejects_passing_zone_slice_to_tide_flow() {
+    let mut mir = MirBody::new();
+    let slice_buf = Local(0);
+    let slice_ref = Local(1);
+    let non_zone = Local(2);
+
+    mir.locals.push(LocalData {
+        name: "zone_buf".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(55)),
+    });
+    mir.locals.push(LocalData {
+        name: "zone_slice".to_string(),
+        ty: Type::Pointer(
+            Box::new(Type::Adt(izel_resolve::DefId(55))),
+            false,
+            izel_typeck::type_system::Lifetime::Anonymous(0),
+        ),
+    });
+
+    mir.locals.push(LocalData {
+        name: "non_zone".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+
+    let bb = mir.blocks.node_weight_mut(mir.entry).unwrap();
+    bb.instructions
+        .push(Instruction::ZoneEnter("scratch".to_string()));
+    bb.instructions.push(Instruction::Assign(
+        slice_buf,
+        Rvalue::Use(Operand::Constant(Constant::Int(10))),
+    ));
+    bb.instructions.push(Instruction::Assign(
+        slice_ref,
+        Rvalue::Ref(slice_buf, false),
+    ));
+    bb.instructions.push(Instruction::Assign(
+        non_zone,
+        Rvalue::Use(Operand::Constant(Constant::Int(1))),
+    ));
+    bb.instructions
+        .push(Instruction::ZoneEnter("empty_zone".to_string()));
+    bb.instructions.push(Instruction::Call(
+        None,
+        "tide_spawn".to_string(),
+        vec![Operand::Copy(non_zone)],
+    ));
+    bb.instructions
+        .push(Instruction::ZoneExit("empty_zone".to_string()));
+    bb.instructions.push(Instruction::Call(
+        None,
+        "tide_spawn".to_string(),
+        vec![Operand::Copy(slice_ref)],
+    ));
+    bb.instructions
+        .push(Instruction::ZoneExit("scratch".to_string()));
+
+    let mut checker = BorrowChecker::new();
+    let errors = checker
+        .check(&mir)
+        .expect_err("passing zone slice to tide flow should be rejected");
+    assert!(errors
+        .iter()
+        .any(|e| e.contains("Cannot pass zone-allocated data to background flow 'tide_spawn'")));
+}
+
+#[test]
+fn borrow_checker_allows_move_in_one_branch_and_use_in_sibling_branch() {
+    use izel_mir::{BasicBlock, ControlFlow, Terminator};
+
+    let mut mir = MirBody::new();
+    let cond = Local(0);
+    let owned = Local(1);
+    let sink_then = Local(2);
+    let sink_else = Local(3);
+
+    mir.arg_count = 1;
+    mir.locals.push(LocalData {
+        name: "cond".to_string(),
+        ty: Type::Prim(PrimType::Bool),
+    });
+    mir.locals.push(LocalData {
+        name: "owned".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(70)),
+    });
+    mir.locals.push(LocalData {
+        name: "sink_then".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(70)),
+    });
+    mir.locals.push(LocalData {
+        name: "sink_else".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(70)),
+    });
+
+    let entry = mir.entry;
+    let then_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            sink_then,
+            Rvalue::Use(Operand::Move(owned)),
+        )],
+        terminator: Some(Terminator::Return(None)),
+    });
+    let else_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            sink_else,
+            Rvalue::Use(Operand::Move(owned)),
+        )],
+        terminator: Some(Terminator::Return(None)),
+    });
+
+    {
+        let bb = mir.blocks.node_weight_mut(entry).unwrap();
+        bb.instructions.push(Instruction::Assign(
+            owned,
+            Rvalue::Use(Operand::Constant(Constant::Int(1))),
+        ));
+        bb.terminator = Some(Terminator::SwitchInt(
+            Operand::Copy(cond),
+            vec![(1, then_bb)],
+            else_bb,
+        ));
+    }
+    mir.blocks
+        .add_edge(entry, then_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(entry, else_bb, ControlFlow::Unconditional);
+
+    let mut checker = BorrowChecker::new();
+    assert!(
+        checker.check(&mir).is_ok(),
+        "sibling branches should each be able to move owned independently"
+    );
+}
+
+#[test]
+fn borrow_checker_rejects_partial_branch_initialization_at_join() {
+    use izel_mir::{BasicBlock, ControlFlow, Terminator};
+
+    let mut mir = MirBody::new();
+    let cond = Local(0);
+    let maybe_init = Local(1);
+    let out = Local(2);
+
+    mir.arg_count = 1;
+    mir.locals.push(LocalData {
+        name: "cond".to_string(),
+        ty: Type::Prim(PrimType::Bool),
+    });
+    mir.locals.push(LocalData {
+        name: "maybe_init".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+    mir.locals.push(LocalData {
+        name: "out".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+
+    let entry = mir.entry;
+    let then_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            maybe_init,
+            Rvalue::Use(Operand::Constant(Constant::Int(42))),
+        )],
+        terminator: None,
+    });
+    let else_bb = mir.blocks.add_node(BasicBlock {
+        instructions: Vec::new(),
+        terminator: None,
+    });
+    let join_bb = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            out,
+            Rvalue::Use(Operand::Copy(maybe_init)),
+        )],
+        terminator: Some(Terminator::Return(Some(Operand::Copy(out)))),
+    });
+
+    {
+        let bb = mir.blocks.node_weight_mut(entry).unwrap();
+        bb.terminator = Some(Terminator::SwitchInt(
+            Operand::Copy(cond),
+            vec![(1, then_bb)],
+            else_bb,
+        ));
+    }
+    mir.blocks.node_weight_mut(then_bb).unwrap().terminator = Some(Terminator::Goto(join_bb));
+    mir.blocks.node_weight_mut(else_bb).unwrap().terminator = Some(Terminator::Goto(join_bb));
+    mir.blocks
+        .add_edge(entry, then_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(entry, else_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(then_bb, join_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(else_bb, join_bb, ControlFlow::Unconditional);
+
+    let mut checker = BorrowChecker::new();
+    let errors = checker
+        .check(&mir)
+        .expect_err("use at join when only one branch initializes should fail");
+    assert!(errors
+        .iter()
+        .any(|e| e.contains("Use of uninitialized or moved variable: maybe_init")));
+}
+
+#[test]
+fn borrow_checker_resets_errors_between_functions() {
+    let mut bad_mir = MirBody::new();
+    let x = Local(0);
+    let y = Local(1);
+    let z = Local(2);
+    for name in ["x", "y", "z"] {
+        bad_mir.locals.push(LocalData {
+            name: name.to_string(),
+            ty: Type::Adt(izel_resolve::DefId(1)),
+        });
+    }
+    let block = bad_mir.blocks.node_weight_mut(bad_mir.entry).unwrap();
+    block.instructions.push(Instruction::Assign(
+        x,
+        Rvalue::Use(Operand::Constant(Constant::Int(1))),
+    ));
+    block
+        .instructions
+        .push(Instruction::Assign(y, Rvalue::Use(Operand::Move(x))));
+    block
+        .instructions
+        .push(Instruction::Assign(z, Rvalue::Use(Operand::Move(x))));
+
+    let mut good_mir = MirBody::new();
+    let a = Local(0);
+    good_mir.locals.push(LocalData {
+        name: "a".to_string(),
+        ty: Type::Prim(PrimType::I32),
+    });
+    good_mir
+        .blocks
+        .node_weight_mut(good_mir.entry)
+        .unwrap()
+        .instructions
+        .push(Instruction::Assign(
+            a,
+            Rvalue::Use(Operand::Constant(Constant::Int(42))),
+        ));
+
+    let mut checker = BorrowChecker::new();
+    assert!(checker.check(&bad_mir).is_err());
+    assert!(checker.check(&good_mir).is_ok());
+}
+
+#[test]
+fn borrow_checker_covers_unary_rvalue_and_entry_loop_paths() {
+    use izel_mir::{BasicBlock, UnOp};
+    let mut mir = MirBody::new();
+    mir.arg_count = 1;
+    let p = Local(0);
+    let neg_p = Local(1);
+    mir.locals.push(LocalData {
+        name: "p".to_string(),
+        ty: Type::Prim(izel_typeck::type_system::PrimType::I32),
+    });
+    mir.locals.push(LocalData {
+        name: "neg_p".to_string(),
+        ty: Type::Prim(izel_typeck::type_system::PrimType::I32),
+    });
+
+    let exit = mir.blocks.add_node(BasicBlock {
+        instructions: vec![],
+        terminator: Some(Terminator::Return(Some(Operand::Copy(neg_p)))),
+    });
+    let loop_blk = mir.blocks.add_node(BasicBlock {
+        instructions: vec![Instruction::Assign(
+            neg_p,
+            Rvalue::Unary(UnOp::Neg, Operand::Copy(p)),
+        )],
+        terminator: Some(Terminator::Goto(mir.entry)),
+    });
+    // Loop back to mir.entry so mir.entry has a predecessor in definite-init join.
+    mir.blocks[mir.entry].terminator = Some(Terminator::SwitchInt(
+        Operand::Copy(p),
+        vec![(1, loop_blk)],
+        exit,
+    ));
+
+    let mut checker = BorrowChecker::new();
+    assert!(
+        checker.check(&mir).is_ok(),
+        "expected unary and entry-loop MIR to pass borrow check"
+    );
 }
