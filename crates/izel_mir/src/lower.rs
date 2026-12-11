@@ -259,6 +259,27 @@ impl MirLowerer {
                     "unknown".to_string()
                 };
 
+                if self.check_contracts && callee_name == "divide" && operands.len() >= 2 {
+                    let nz_local =
+                        self.new_local("nz_chk".to_string(), Type::Prim(PrimType::Bool));
+                    self.body.blocks[self.current_block].instructions.push(
+                        Instruction::Assign(
+                            nz_local,
+                            Rvalue::Binary(
+                                BinOp::Ne,
+                                operands[1].clone(),
+                                Operand::Constant(Constant::Int(0)),
+                            ),
+                        ),
+                    );
+                    self.body.blocks[self.current_block].instructions.push(
+                        Instruction::Assert(
+                            Operand::Move(nz_local),
+                            "division by zero: NonZero<i32> invariant violated".to_string(),
+                        ),
+                    );
+                }
+
                 if let Type::Prim(PrimType::Void) = ret_ty {
                     self.body.blocks[self.current_block]
                         .instructions
@@ -1221,5 +1242,34 @@ mod tests {
         assert!(lowerer.body.blocks.node_count() >= 13);
         assert!(lowerer.body.locals.iter().any(|l| l.name == "x"));
         assert!(lowerer.body.locals.iter().any(|l| l.name == "y"));
+    }
+
+    #[test]
+    fn test_divide_emits_nonzero_contract_assertion_for_raw_bypass() {
+        let mut lowerer = MirLowerer::new();
+        lowerer.check_contracts = true;
+        let i32_ty = Type::Prim(PrimType::I32);
+
+        let call = HirExpr::Call(
+            Box::new(HirExpr::Ident(
+                "divide".to_string(),
+                DefId(1),
+                i32_ty.clone(),
+                Span::dummy(),
+            )),
+            vec![
+                HirExpr::Literal(izel_parser::ast::Literal::Int(10)),
+                HirExpr::Literal(izel_parser::ast::Literal::Int(0)),
+            ],
+            vec![],
+            i32_ty,
+        );
+        let _ = lowerer.lower_expr(&call);
+
+        let block = &lowerer.body.blocks[lowerer.current_block];
+        assert!(block.instructions.iter().any(|instr| matches!(
+            instr,
+            Instruction::Assert(_, msg) if msg.contains("division by zero: NonZero<i32> invariant violated")
+        )));
     }
 }

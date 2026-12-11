@@ -207,9 +207,24 @@ impl BorrowChecker {
                             }
                         }
                     }
-                    Instruction::Call(place, _, args) => {
+                    Instruction::Call(place, callee, args) => {
                         for arg in args {
                             self.check_operand(arg, &mut initialized, mir, active_borrows, node);
+                            if callee.starts_with("tide") {
+                                if let Operand::Copy(l) | Operand::Move(l) = arg {
+                                    let origin = ref_sources.get(l).copied().unwrap_or(*l);
+                                    for zone_name in &active_zones {
+                                        if let Some(allocs) = zone_allocations.get(zone_name) {
+                                            if allocs.contains(l) || allocs.contains(&origin) {
+                                                self.errors.push(format!(
+                                                    "Cannot pass zone-allocated data to background flow '{}' because it may outlive zone '{}'",
+                                                    callee, zone_name
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if let Some(p) = place {
                             initialized.insert(*p);

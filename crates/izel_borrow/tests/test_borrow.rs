@@ -492,3 +492,48 @@ fn borrow_checker_rejects_reuse_after_move_out_of_shape_field() {
         .iter()
         .any(|e| e.contains("Use of uninitialized or moved variable: user.name")));
 }
+
+#[test]
+fn borrow_checker_rejects_passing_zone_slice_to_tide_flow() {
+    let mut mir = MirBody::new();
+    let slice_buf = Local(0);
+    let slice_ref = Local(1);
+
+    mir.locals.push(LocalData {
+        name: "zone_buf".to_string(),
+        ty: Type::Adt(izel_resolve::DefId(55)),
+    });
+    mir.locals.push(LocalData {
+        name: "zone_slice".to_string(),
+        ty: Type::Pointer(
+            Box::new(Type::Adt(izel_resolve::DefId(55))),
+            false,
+            izel_typeck::type_system::Lifetime::Anonymous(0),
+        ),
+    });
+
+    let bb = mir.blocks.node_weight_mut(mir.entry).unwrap();
+    bb.instructions
+        .push(Instruction::ZoneEnter("scratch".to_string()));
+    bb.instructions.push(Instruction::Assign(
+        slice_buf,
+        Rvalue::Use(Operand::Constant(Constant::Int(10))),
+    ));
+    bb.instructions
+        .push(Instruction::Assign(slice_ref, Rvalue::Ref(slice_buf, false)));
+    bb.instructions.push(Instruction::Call(
+        None,
+        "tide_spawn".to_string(),
+        vec![Operand::Copy(slice_ref)],
+    ));
+    bb.instructions
+        .push(Instruction::ZoneExit("scratch".to_string()));
+
+    let mut checker = BorrowChecker::new();
+    let errors = checker
+        .check(&mir)
+        .expect_err("passing zone slice to tide flow should be rejected");
+    assert!(errors
+        .iter()
+        .any(|e| e.contains("Cannot pass zone-allocated data to background flow 'tide_spawn'")));
+}

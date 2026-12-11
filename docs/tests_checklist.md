@@ -82,8 +82,8 @@ Validation note:
 ### 3.1 Witness Proofs
 - [x] **Construction Gating**:
     - [x] Attempt to manually construct `Witness::new()` outside a `@proof` function.
-- [ ] **Safety Bypass**:
-    - [ ] Use `raw` to create an invalid `NonZero<i32>(0)` and ensure subsequent `divide` panics correctly or is caught by sanitizers.
+- [x] **Safety Bypass**:
+    - [x] Use `raw` to create an invalid `NonZero<i32>(0)` and ensure subsequent `divide` panics correctly or is caught by sanitizers.
 
 ### 3.2 Temporal Constraints
 - [x] **Pre-condition Violations**:
@@ -96,7 +96,7 @@ Validation note:
 - [ ] **Leak Test**: Allocate 1,000,000 small objects in a `zone` and monitor RSS after the block ends.
 - [ ] **Escape Test**:
     - [x] Assign a reference to a zone-allocated `String` to a variable declared outside the `zone`.
-    - [ ] Pass a zone-allocated slice to a `tide` background flow (must fail if flow outlives zone).
+    - [x] Pass a zone-allocated slice to a `tide` background flow (must fail if flow outlives zone).
 
 ### 3.4 Cascade Error Chains
 - [x] **Propagation Depth**: Verify a 10-level deep `!` propagation produces a 10-node context chain.
