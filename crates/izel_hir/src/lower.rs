@@ -373,7 +373,76 @@ impl<'a> HirLowerer<'a> {
                     Type::Error,
                 )
             }
-            _ => HirExpr::Literal(ast::Literal::Nil),
+            ast::Expr::Block(block) => HirExpr::Block {
+                block: self.lower_block(block),
+                ty: Type::Error,
+            },
+            ast::Expr::Branch { target, arms } => {
+                let lowered_arms = arms
+                    .iter()
+                    .map(|arm| {
+                        let mut bindings = Vec::new();
+                        self.collect_pattern_bindings(&arm.pattern, &mut bindings);
+                        HirArm {
+                            pattern: arm.pattern.clone(),
+                            bindings,
+                            guard: arm.guard.as_ref().map(|g| self.lower_expr(g)),
+                            body: self.lower_expr(&arm.body),
+                        }
+                    })
+                    .collect();
+                HirExpr::Branch {
+                    target: Box::new(self.lower_expr(target)),
+                    arms: lowered_arms,
+                    ty: Type::Error,
+                }
+            }
+            ast::Expr::Raw(inner) => HirExpr::Raw(Box::new(self.lower_expr(inner)), Type::Error),
+            ast::Expr::Bind { params, body } => HirExpr::Bind {
+                params: params.clone(),
+                body: Box::new(self.lower_expr(body)),
+                ty: Type::Error,
+            },
+            ast::Expr::Cascade { expr, context } => HirExpr::Cascade {
+                expr: Box::new(self.lower_expr(expr)),
+                context: context.as_ref().map(|c| Box::new(self.lower_expr(c))),
+                ty: Type::Error,
+            },
+            ast::Expr::Seek {
+                body,
+                catch_var,
+                catch_body,
+            } => HirExpr::Seek {
+                body: self.lower_block(body),
+                catch_var: catch_var.clone(),
+                catch_body: catch_body.as_ref().map(|cb| self.lower_block(cb)),
+                ty: Type::Error,
+            },
+            ast::Expr::Tide(inner) => HirExpr::Tide(Box::new(self.lower_expr(inner)), Type::Error),
+            ast::Expr::WitnessNew(arg) => HirExpr::WitnessNew((**arg).clone(), Type::Error),
+        }
+    }
+
+    fn collect_pattern_bindings(&self, pat: &ast::Pattern, out: &mut Vec<(String, DefId, Type)>) {
+        match pat {
+            ast::Pattern::Ident(name, _, span) => {
+                let def_id = self.get_def_id(*span);
+                out.push((name.clone(), def_id, self.get_type(def_id)));
+            }
+            ast::Pattern::Variant(_, subpats)
+            | ast::Pattern::Tuple(subpats)
+            | ast::Pattern::Slice(subpats)
+            | ast::Pattern::Or(subpats) => {
+                for p in subpats {
+                    self.collect_pattern_bindings(p, out);
+                }
+            }
+            ast::Pattern::Struct { fields, .. } => {
+                for (_, p) in fields {
+                    self.collect_pattern_bindings(p, out);
+                }
+            }
+            ast::Pattern::Literal(_) | ast::Pattern::Rest(_) | ast::Pattern::Wildcard => {}
         }
     }
 }
@@ -825,13 +894,120 @@ mod tests {
             HirExpr::Ident(ref name, _, _, _) if name == "zone::allocator"
         ));
 
-        let fallback = ast::Expr::Bind {
-            params: vec![],
+        let bind_expr = ast::Expr::Bind {
+            params: vec!["x".to_string()],
             body: Box::new(ast::Expr::Literal(ast::Literal::Nil)),
         };
         assert!(matches!(
-            lowerer.lower_expr(&fallback),
-            HirExpr::Literal(ast::Literal::Nil)
+            lowerer.lower_expr(&bind_expr),
+            HirExpr::Bind { ref params, .. } if params == &vec!["x".to_string()]
+        ));
+
+        let block_expr = ast::Expr::Block(ast::Block {
+            stmts: vec![],
+            expr: Some(Box::new(ast::Expr::Literal(ast::Literal::Int(1)))),
+            span: sp(205),
+        });
+        assert!(matches!(
+            lowerer.lower_expr(&block_expr),
+            HirExpr::Block { .. }
+        ));
+
+        let branch_expr = ast::Expr::Branch {
+            target: Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            arms: vec![
+                ast::Arm {
+                    pattern: ast::Pattern::Variant(
+                        "Some".to_string(),
+                        vec![ast::Pattern::Ident("n".to_string(), false, sp(206))],
+                    ),
+                    guard: Some(ast::Expr::Literal(ast::Literal::Bool(true))),
+                    body: ast::Expr::Literal(ast::Literal::Int(2)),
+                    span: sp(206),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Struct {
+                        path: ast_prim("Point"),
+                        fields: vec![(
+                            "x".to_string(),
+                            ast::Pattern::Ident("px".to_string(), false, sp(207)),
+                        )],
+                    },
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(3)),
+                    span: sp(207),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Tuple(vec![ast::Pattern::Literal(ast::Literal::Int(0))]),
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(4)),
+                    span: sp(207),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Slice(vec![ast::Pattern::Rest("tail".to_string())]),
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(5)),
+                    span: sp(207),
+                },
+                ast::Arm {
+                    pattern: ast::Pattern::Or(vec![ast::Pattern::Wildcard]),
+                    guard: None,
+                    body: ast::Expr::Literal(ast::Literal::Int(6)),
+                    span: sp(207),
+                },
+            ],
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&branch_expr),
+            HirExpr::Branch { ref arms, .. } if arms.len() == 5
+        ));
+
+        let raw_expr = ast::Expr::Raw(Box::new(ast::Expr::Literal(ast::Literal::Int(42))));
+        assert!(matches!(lowerer.lower_expr(&raw_expr), HirExpr::Raw(..)));
+
+        let cascade_expr = ast::Expr::Cascade {
+            expr: Box::new(ast::Expr::Literal(ast::Literal::Int(7))),
+            context: Some(Box::new(ast::Expr::Literal(ast::Literal::Str(
+                "ctx".to_string(),
+            )))),
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&cascade_expr),
+            HirExpr::Cascade {
+                context: Some(_),
+                ..
+            }
+        ));
+
+        let seek_expr = ast::Expr::Seek {
+            body: ast::Block {
+                stmts: vec![],
+                expr: Some(Box::new(ast::Expr::Literal(ast::Literal::Int(1)))),
+                span: sp(208),
+            },
+            catch_var: Some("err".to_string()),
+            catch_body: Some(ast::Block {
+                stmts: vec![],
+                expr: Some(Box::new(ast::Expr::Literal(ast::Literal::Int(0)))),
+                span: sp(209),
+            }),
+        };
+        assert!(matches!(
+            lowerer.lower_expr(&seek_expr),
+            HirExpr::Seek {
+                catch_var: Some(_),
+                catch_body: Some(_),
+                ..
+            }
+        ));
+
+        let tide_expr = ast::Expr::Tide(Box::new(ast::Expr::Literal(ast::Literal::Int(9))));
+        assert!(matches!(lowerer.lower_expr(&tide_expr), HirExpr::Tide(..)));
+
+        let witness_expr = ast::Expr::WitnessNew(Box::new(ast::GenericArg::Type(ast_prim("i32"))));
+        assert!(matches!(
+            lowerer.lower_expr(&witness_expr),
+            HirExpr::WitnessNew(..)
         ));
 
         let binary = ast::Expr::Binary(
