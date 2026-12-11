@@ -80,25 +80,24 @@ impl BorrowChecker {
 
     fn block_successors(mir: &MirBody, node: izel_mir::BlockId) -> Vec<izel_mir::BlockId> {
         let mut succs: Vec<izel_mir::BlockId> = mir.blocks.neighbors(node).collect();
-        if let Some(block) = mir.blocks.node_weight(node) {
-            match &block.terminator {
-                Some(Terminator::Goto(target)) => {
+        let block = &mir.blocks[node];
+        match &block.terminator {
+            Some(Terminator::Goto(target)) => {
+                if !succs.contains(target) {
+                    succs.push(*target);
+                }
+            }
+            Some(Terminator::SwitchInt(_, targets, default)) => {
+                for (_, target) in targets {
                     if !succs.contains(target) {
                         succs.push(*target);
                     }
                 }
-                Some(Terminator::SwitchInt(_, targets, default)) => {
-                    for (_, target) in targets {
-                        if !succs.contains(target) {
-                            succs.push(*target);
-                        }
-                    }
-                    if !succs.contains(default) {
-                        succs.push(*default);
-                    }
+                if !succs.contains(default) {
+                    succs.push(*default);
                 }
-                _ => {}
             }
+            _ => {}
         }
         succs
     }
@@ -968,7 +967,7 @@ mod tests {
                 Instruction::Call(
                     None,
                     "tide_spawn".to_string(),
-                    vec![Operand::Copy(Local(0))],
+                    vec![Operand::Copy(Local(0)), Operand::Constant(Constant::Int(1))],
                 ),
                 Instruction::Assign(Local(1), Rvalue::Ref(Local(0), false)),
             ],
