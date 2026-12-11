@@ -347,6 +347,32 @@ fn resolver_covers_tilde_reassignment_leaf_module_and_invalid_spans() {
                 NodeKind::DrawDecl,
                 vec![tok(TokenKind::Draw), tok(TokenKind::Ident)],
             )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::LetStmt,
+                vec![
+                    SyntaxElement::Token(izel_lexer::Token {
+                        kind: TokenKind::Let,
+                        span: Span::new(izel_span::BytePos(0), izel_span::BytePos(1), SourceId(0)),
+                    }),
+                    SyntaxElement::Token(izel_lexer::Token {
+                        kind: TokenKind::Ident,
+                        span: Span::new(izel_span::BytePos(0), izel_span::BytePos(1), SourceId(0)),
+                    }),
+                ],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::LetStmt,
+                vec![
+                    SyntaxElement::Token(izel_lexer::Token {
+                        kind: TokenKind::Tilde,
+                        span: Span::new(izel_span::BytePos(0), izel_span::BytePos(1), SourceId(0)),
+                    }),
+                    SyntaxElement::Token(izel_lexer::Token {
+                        kind: TokenKind::Ident,
+                        span: Span::new(izel_span::BytePos(0), izel_span::BytePos(1), SourceId(0)),
+                    }),
+                ],
+            )),
         ],
     );
     resolver.resolve_source_file(&cst_bad, "x");
