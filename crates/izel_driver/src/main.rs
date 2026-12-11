@@ -20,9 +20,11 @@ fn main() -> Result<()> {
     let options = SessionOptions::parse();
     let session = Session::new(options);
 
-    println!("⬡ Izel Compiler (izelc) — Active Prototype Pipeline.");
-    println!("Creator: @VoxDroid <izeno.contact@gmail.com>");
-    println!("Repository: https://github.com/VoxDroid/izel\n");
+    if !matches!(session.options.command, Some(izel_session::Command::Lsp)) {
+        println!("⬡ Izel Compiler (izelc) — Active Prototype Pipeline.");
+        println!("Creator: @VoxDroid <izeno.contact@gmail.com>");
+        println!("Repository: https://github.com/VoxDroid/izel\n");
+    }
 
     if let Some(cmd) = &session.options.command {
         match cmd {
