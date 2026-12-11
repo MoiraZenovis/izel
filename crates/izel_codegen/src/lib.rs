@@ -305,8 +305,7 @@ pub extern "C" fn izel_io_list_dir_structured(path: *const c_char) -> *mut c_cha
                         Ok(file_type) if file_type.is_dir() => "dir",
                         Ok(file_type) if file_type.is_file() => "file",
                         Ok(file_type) if file_type.is_symlink() => "symlink",
-                        Ok(_) => "other",
-                        Err(_) => "other",
+                        Ok(_) | Err(_) => "other",
                     };
                     (name, kind)
                 })
@@ -1094,7 +1093,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let len = len_call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("strlen did not return a length"))?
+                    .expect("strlen did not return a length")
                     .into_int_value();
 
                 let stderr_fd = self.context.i32_type().const_int(2, false);
@@ -1124,7 +1123,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_stdin did not return a buffer"))?
+                    .expect("izel_io_read_stdin did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&buf))?;
             }
@@ -1137,7 +1136,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_file did not return a buffer"))?
+                    .expect("izel_io_read_file did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&buf))?;
             }
@@ -1151,7 +1150,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let written = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_write_file did not return status"))?
+                    .expect("izel_io_write_file did not return status")
                     .into_int_value();
                 self.builder.build_return(Some(&written))?;
             }
@@ -1167,7 +1166,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let written = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_append_file did not return status"))?
+                    .expect("izel_io_append_file did not return status")
                     .into_int_value();
                 self.builder.build_return(Some(&written))?;
             }
@@ -1181,7 +1180,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let status = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_remove_file did not return a status code"))?
+                    .expect("izel_io_remove_file did not return a status code")
                     .into_int_value();
                 self.builder.build_return(Some(&status))?;
             }
@@ -1195,7 +1194,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let exists = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_file_exists did not return a status code"))?
+                    .expect("izel_io_file_exists did not return a status code")
                     .into_int_value();
                 self.builder.build_return(Some(&exists))?;
             }
@@ -1209,7 +1208,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let exists_i32 = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_file_exists did not return a status code"))?
+                    .expect("izel_io_file_exists did not return a status code")
                     .into_int_value();
                 let exists_bool = self.builder.build_int_compare(
                     IntPredicate::EQ,
@@ -1226,7 +1225,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let out_buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_list_dir did not return a buffer"))?
+                    .expect("izel_io_list_dir did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&out_buf))?;
             }
@@ -1239,7 +1238,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let out_buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_list_dir_structured did not return a buffer"))?
+                    .expect("izel_io_list_dir_structured did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&out_buf))?;
             }
@@ -1252,7 +1251,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let out_buf = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_file_bytes_hex did not return a buffer"))?
+                    .expect("izel_io_read_file_bytes_hex did not return a buffer")
                     .into_pointer_value();
                 self.builder.build_return(Some(&out_buf))?;
             }
@@ -1268,7 +1267,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let written = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_write_file_bytes_hex did not return status"))?
+                    .expect("izel_io_write_file_bytes_hex did not return status")
                     .into_int_value();
                 self.builder.build_return(Some(&written))?;
             }
@@ -1278,7 +1277,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let parsed = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_stdin_int did not return a value"))?
+                    .expect("izel_io_read_stdin_int did not return a value")
                     .into_int_value();
                 self.builder.build_return(Some(&parsed))?;
             }
@@ -1288,7 +1287,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let parsed = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_read_stdin_float did not return a value"))?
+                    .expect("izel_io_read_stdin_float did not return a value")
                     .into_float_value();
                 self.builder.build_return(Some(&parsed))?;
             }
@@ -1298,7 +1297,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let status = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_last_status did not return a status"))?
+                    .expect("izel_io_last_status did not return a status")
                     .into_int_value();
                 self.builder.build_return(Some(&status))?;
             }
@@ -1308,7 +1307,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let kind = call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("izel_io_last_error_kind did not return a kind"))?
+                    .expect("izel_io_last_error_kind did not return a kind")
                     .into_int_value();
                 self.builder.build_return(Some(&kind))?;
             }
@@ -1331,7 +1330,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let buf = buf_call
                     .try_as_basic_value()
                     .left()
-                    .ok_or_else(|| anyhow!("malloc did not return a buffer pointer"))?
+                    .expect("malloc did not return a buffer pointer")
                     .into_pointer_value();
 
                 let format_str = self
@@ -3116,7 +3115,7 @@ mod tests {
             .build_call(malloc_fn, &[size.into()], "raw_buf")?
             .try_as_basic_value()
             .left()
-            .ok_or_else(|| anyhow!("malloc returned void"))?
+            .expect("malloc returned void")
             .into_pointer_value();
 
         let is_null = codegen.builder.build_is_null(alloc_ptr, "is_null")?;
@@ -3162,6 +3161,16 @@ mod tests {
         assert_eq!(decode_hex("123"), Err(-2));
         assert_eq!(decode_hex("1Z"), Err(-2));
         assert!(c_ptr_to_string(std::ptr::null()).is_none());
+
+        let _ = izel_io_last_status();
+        unsafe {
+            let s = izel_io_read_stdin();
+            if !s.is_null() {
+                drop(CString::from_raw(s));
+            }
+        }
+        let _ = izel_io_read_stdin_int();
+        let _ = izel_io_read_stdin_float();
 
         // Null pointer guards on FFI functions
         unsafe {
@@ -3236,6 +3245,10 @@ mod tests {
             drop(CString::from_raw(izel_io_read_file(missing_c.as_ptr())));
         }
 
+        assert_eq!(izel_io_write_file(file_c.as_ptr(), good_hex.as_ptr()), 4);
+        assert_eq!(izel_io_remove_file(file_c.as_ptr()), 0);
+        assert_eq!(izel_io_remove_file(missing_c.as_ptr()), -1);
+        assert_eq!(izel_io_file_exists(missing_c.as_ptr()), 0);
         assert_eq!(izel_io_write_file(dir_c.as_ptr(), good_hex.as_ptr()), -1);
         assert_eq!(izel_io_append_file(dir_c.as_ptr(), good_hex.as_ptr()), -1);
         assert_eq!(
@@ -3263,10 +3276,23 @@ mod tests {
             "\r\0'AxZAuu12q"
         );
         assert_eq!(decode_izel_string_literal("\"abc\\"), "\"abc\\");
+        assert_eq!(decode_izel_string_literal(r#""\x""#), "x");
+        assert_eq!(decode_izel_string_literal(r#""\u{00_41}\u{110000}""#), "Au");
 
         // Mixed int/float BinOp, float comparisons, and invalid UnOp errors
         let context = Context::create();
         let codegen = Codegen::new(&context, "ops_test", "");
+        // MirCodegen missing local slot for parameter
+        let mut mir_cg_err = MirCodegen::new(&context, &codegen.module, &codegen.builder);
+        let param_fn_ty = context
+            .void_type()
+            .fn_type(&[context.i32_type().into()], false);
+        let param_fn = codegen
+            .module
+            .add_function("missing_param_slot", param_fn_ty, None);
+        let mut empty_body = MirBody::new();
+        assert!(mir_cg_err.gen_mir_body(param_fn, &empty_body).is_err());
+        let _ = &mut empty_body;
         let i_val: BasicValueEnum = context.i32_type().const_int(3, false).into();
         let f_val: BasicValueEnum = context.f64_type().const_float(2.5).into();
         let p_val: BasicValueEnum = context
