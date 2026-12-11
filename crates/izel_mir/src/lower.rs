@@ -224,17 +224,38 @@ impl MirLowerer {
                 };
                 Rvalue::Binary(mir_op, l_op, r_op)
             }
-            HirExpr::Unary(op, inner, _) => {
-                let rv = self.lower_expr(inner);
-                let op_val = self.rvalue_to_operand(rv);
-
-                let mir_op = match op {
-                    UnaryOp::Neg => UnOp::Neg,
-                    UnaryOp::Not => UnOp::Not,
-                    _ => UnOp::Neg,
-                };
-                Rvalue::Unary(mir_op, op_val)
-            }
+            HirExpr::Unary(op, inner, _) => match op {
+                UnaryOp::Ref(is_mut) => {
+                    if let HirExpr::Ident(_, def_id, _, _) = inner.as_ref() {
+                        let local = self.read_variable(*def_id);
+                        Rvalue::Ref(local, *is_mut)
+                    } else {
+                        let rv = self.lower_expr(inner);
+                        let op_val = self.rvalue_to_operand(rv);
+                        let ty = self.operand_type(&op_val);
+                        let temp = self.new_local("ref_tmp".to_string(), ty);
+                        self.body.blocks[self.current_block]
+                            .instructions
+                            .push(Instruction::Assign(temp, Rvalue::Use(op_val)));
+                        Rvalue::Ref(temp, *is_mut)
+                    }
+                }
+                UnaryOp::Deref => {
+                    let rv = self.lower_expr(inner);
+                    let op_val = self.rvalue_to_operand(rv);
+                    Rvalue::Use(op_val)
+                }
+                UnaryOp::Neg | UnaryOp::Not | UnaryOp::BitNot => {
+                    let rv = self.lower_expr(inner);
+                    let op_val = self.rvalue_to_operand(rv);
+                    let mir_op = match op {
+                        UnaryOp::Neg => UnOp::Neg,
+                        UnaryOp::Not | UnaryOp::BitNot => UnOp::Not,
+                        _ => unreachable!(),
+                    };
+                    Rvalue::Unary(mir_op, op_val)
+                }
+            },
             HirExpr::Call(callee, args, requires, ret_ty) => {
                 let mut operands = Vec::new();
                 for arg in args {
@@ -1011,6 +1032,46 @@ mod tests {
         }
 
         assert!(found_post_assert);
+    }
+
+    #[test]
+    fn test_unary_ref_lowers_to_rvalue_ref_without_neg() {
+        let mut lowerer = MirLowerer::new();
+        let forge = HirForge {
+            def_id: DefId(10),
+            name: "main".to_string(),
+            name_span: izel_span::Span::dummy(),
+            params: vec![],
+            ret_type: Type::Prim(PrimType::Void),
+            requires: vec![],
+            ensures: vec![],
+            body: Some(HirBlock {
+                stmts: vec![HirStmt::Let {
+                    name: "r".to_string(),
+                    def_id: DefId(11),
+                    ty: Type::Error,
+                    init: Some(HirExpr::Unary(
+                        UnaryOp::Ref(false),
+                        Box::new(HirExpr::Literal(izel_parser::ast::Literal::Str(
+                            "hello".to_string(),
+                        ))),
+                        Type::Error,
+                    )),
+                    span: izel_span::Span::dummy(),
+                }],
+                expr: None,
+                span: izel_span::Span::dummy(),
+            }),
+            attributes: vec![],
+            span: izel_span::Span::dummy(),
+        };
+        let body = lowerer.lower_forge(&forge);
+        let has_ref = body.blocks.node_weights().any(|bb| {
+            bb.instructions
+                .iter()
+                .any(|inst| matches!(inst, Instruction::Assign(_, Rvalue::Ref(_, false))))
+        });
+        assert!(has_ref, "expected &\"hello\" to lower to Rvalue::Ref");
     }
 
     #[test]

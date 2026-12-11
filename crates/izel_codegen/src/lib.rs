@@ -778,6 +778,13 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             };
         }
 
+        if !val.is_int_value() {
+            return Err(anyhow!(
+                "cannot apply unary operator {:?} to non-integer value",
+                op
+            ));
+        }
+
         let v = val.into_int_value();
         match op {
             UnOp::Not => Ok(self.builder.build_not(v, "not_tmp")?.into()),
