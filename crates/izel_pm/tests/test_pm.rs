@@ -186,3 +186,27 @@ fn resolve_with_cache_handles_offline_hits_misses_and_online_fallback() {
 
     let _ = fs::remove_dir_all(&cache_dir);
 }
+
+#[test]
+fn resolve_dependency_graph_reports_invalid_semver_and_missing_package() {
+    use izel_pm::resolve_dependency_graph;
+    use std::collections::BTreeMap;
+
+    let mut available = BTreeMap::new();
+    available.insert("a", vec!["bad.1.0", "1.bad.0", "1.0.0"]);
+    let edges = BTreeMap::new();
+
+    let err_major = resolve_dependency_graph(&[("a", "^1.0.0")], &edges, &available)
+        .expect_err("invalid major version should fail");
+    assert!(err_major.contains("Invalid semver major"));
+
+    let mut available_minor = BTreeMap::new();
+    available_minor.insert("a", vec!["1.bad.0"]);
+    let err_minor = resolve_dependency_graph(&[("a", "^1.0.0")], &edges, &available_minor)
+        .expect_err("invalid minor version should fail");
+    assert!(err_minor.contains("Invalid semver minor"));
+
+    let err_missing = resolve_dependency_graph(&[("missing", "^1.0.0")], &edges, &available_minor)
+        .expect_err("missing package should fail");
+    assert!(err_missing.contains("not found in registry"));
+}
