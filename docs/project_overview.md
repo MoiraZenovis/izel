@@ -1527,7 +1527,7 @@ Source (.iz files)
          |
          v
 +------------------+
-|  izel_opt        |  Pass manager + optimization scaffolding
+|  izel_opt        |  Pass manager + full MIR optimization pipeline
 |                  |  (const fold, inline, LICM, TCO, iter fuse,
 |                  |  escape, SROA, GVN). Core DCE lives in izel_mir.
 +--------+---------+
@@ -1638,26 +1638,24 @@ Desugars the following constructs into their canonical AST forms:
 
 | Pass | Description |
 |------|-------------|
-| Constant Folding | Implemented in `izel_mir::optim::ConstFold` (wired in `izel_driver`) and covered by tests |
-| Constant Propagation | Planned (not implemented in current pass pipeline) |
-| Dead Code Elimination | Implemented in `izel_mir::optim::Dce` (wired in `izel_driver`) and covered by tests |
-| Dead Store Elimination | Partial via DCE assignment sweep; dedicated DSE pass pending |
-| Inlining | Implemented in `izel_mir::optim::Inline` and covered by tests |
-| Loop Invariant Code Motion | Implemented in `izel_mir::optim::Licm` (wired in `izel_driver`) and covered by tests |
-| Tail Call Optimization | Implemented during MIR lowering for self-tail calls and covered by tests |
-| Pipeline Fusion | Implemented in `izel_mir::optim::PipelineFusion` (wired in `izel_driver`) and covered by tests |
-| Escape Analysis | `izel_opt` pass scaffolded (currently no-op) |
-| Effect Optimization | Planned (not yet wired as a transformation pass) |
-| SROA | `izel_opt` pass scaffolded (currently no-op) |
-| GVN | `izel_opt` pass scaffolded (currently no-op) |
+| Constant Folding | Implemented in `izel_mir::optim::ConstFold` and wired via `izel_opt::default_mir_pass_manager()` into `izel_driver` |
+| Dead Code Elimination | Implemented in `izel_mir::optim::Dce` and wired via `izel_opt` into `izel_driver` |
+| Inlining | Implemented in `izel_mir::optim::Inline` (including module-level `Inline::run_module`) and wired via `izel_opt` |
+| Loop Invariant Code Motion | Implemented in `izel_mir::optim::Licm` and wired via `izel_opt` into `izel_driver` |
+| Tail Call Optimization | Implemented in MIR lowering and `izel_mir::optim::Tco` (wired via `izel_opt`) |
+| Pipeline Fusion | Implemented in `izel_mir::optim::PipelineFusion` and wired via `izel_opt` into `izel_driver` |
+| Escape Analysis | Implemented in `izel_mir::optim::Escape` (promotes non-escaping heap allocations to stack) and wired via `izel_opt` |
+| SROA | Implemented in `izel_mir::optim::Sroa` (scalar replacement and copy propagation) and wired via `izel_opt` |
+| GVN | Implemented in `izel_mir::optim::Gvn` (value numbering and redundant expression elimination) and wired via `izel_opt` |
 
 ### 28.10 Code Generation (`izel_codegen`)
 
 - Uses `inkwell` (safe Rust bindings for LLVM 17+).
 - MIR basic blocks map 1:1 to LLVM IR basic blocks.
+- Emits `ZoneEnter`/`ZoneExit` runtime hooks and `StorageLive`/`StorageDead` (`llvm.lifetime.start.p0` / `llvm.lifetime.end.p0`) markers.
+- Native `TargetMachine` emission for object files (`--emit obj`), assembly (`--emit asm`), and linked executables (`--emit bin` / `-o`) with LLVM `PassBuilderOptions` (`-O0`–`-O3`, `--lto`, `--target-cpu`) and `cc` linking (`--strip`).
 - Platform ABI mapping: System V AMD64, AAPCS64, Win64.
 - SIMD intrinsics lowered to LLVM vector intrinsics.
-- DWARF debug info (all builds); stripped in `--opt=release`.
 - Supported targets: `x86_64-unknown-linux-gnu`, `x86_64-apple-darwin`, `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu`, `riscv64gc-unknown-linux-gnu`, `wasm32-unknown-unknown`.
 
 ---
@@ -2169,7 +2167,7 @@ izel/
 
 ### Phase 6 — Optimization & Hardening (Months 19–22)
 
-- [ ] Full MIR optimizer (all passes)
+- [x] Full MIR optimizer (all passes)
 - [x] MIR DCE and self-tail-call rewrite in lowering
 - [x] SIMD intrinsics
 - [x] Full `comptime` evaluation
