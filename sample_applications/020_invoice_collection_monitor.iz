@@ -4,15 +4,15 @@ draw std::collections::*
 forge main() -> int {
     println("020: invoice collection monitor")
 
-    let mut v = Vec::new()
+    let ~v = Vec::new()
     v.push(17)
     v.push(2)
     let size = v.len()
 
-    let mut map = HashMap::new()
+    let ~map = HashMap::new()
     map.insert("risk", 130)
 
-    let mut tree = BTreeMap::new()
+    let ~tree = BTreeMap::new()
     tree.insert(80, "node")
 
     println_int(size)
