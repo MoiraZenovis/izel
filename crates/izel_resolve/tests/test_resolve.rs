@@ -270,3 +270,115 @@ fn resolver_ignores_invalid_ident_spans_without_panicking() {
 
     assert!(result.is_ok());
 }
+
+#[test]
+fn resolver_covers_tilde_reassignment_leaf_module_and_invalid_spans() {
+    use izel_lexer::{Token, TokenKind};
+    use izel_parser::cst::{NodeKind, SyntaxElement, SyntaxNode};
+    use izel_span::{BytePos, SourceId, Span};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("izel_resolve_leaf_{nonce}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("leaf.iz"), "forge leaf_fn() -> i32 { give 1 }\n").unwrap();
+
+    let mut resolver = Resolver::new(Some(dir.clone()));
+    assert!(resolver.load_module("leaf").is_some());
+
+    // Tilde reassignment of existing binding
+    let src = "forge f() { let x = 1; ~x = 2; }";
+    let mut lexer = izel_lexer::Lexer::new(src, SourceId(0));
+    let mut tokens = Vec::new();
+    loop {
+        let tok = lexer.next_token();
+        let eof = tok.kind == TokenKind::Eof;
+        tokens.push(tok);
+        if eof {
+            break;
+        }
+    }
+    let mut parser = izel_parser::Parser::new(tokens, src.to_string());
+    let cst = parser.parse_source_file();
+    resolver.resolve_source_file(&cst, src);
+
+    // Out-of-bounds ident spans across decl/stmt nodes
+    let bad = Span::new(BytePos(900), BytePos(910), SourceId(0));
+    let tok = |k| SyntaxElement::Token(Token::new(k, bad));
+    let pat_node = SyntaxElement::Node(SyntaxNode::new(
+        NodeKind::Pattern,
+        vec![tok(TokenKind::Ident)],
+    ));
+    let cst_bad = SyntaxNode::new(
+        NodeKind::SourceFile,
+        vec![
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::ImplBlock,
+                vec![tok(TokenKind::Ident)],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::LetStmt,
+                vec![tok(TokenKind::Let), tok(TokenKind::Ident)],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::LetStmt,
+                vec![tok(TokenKind::Let), pat_node],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::ShapeDecl,
+                vec![tok(TokenKind::Shape), tok(TokenKind::Ident)],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::ForgeDecl,
+                vec![tok(TokenKind::Forge), tok(TokenKind::Ident)],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::Param,
+                vec![tok(TokenKind::Ident)],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::WardDecl,
+                vec![tok(TokenKind::Ward), tok(TokenKind::Ident)],
+            )),
+            SyntaxElement::Node(SyntaxNode::new(
+                NodeKind::DrawDecl,
+                vec![tok(TokenKind::Draw), tok(TokenKind::Ident)],
+            )),
+        ],
+    );
+    resolver.resolve_source_file(&cst_bad, "x");
+
+    // Module symbol without module_scope
+    let id = resolver.next_id();
+    resolver
+        .current_scope
+        .define("empty_mod".to_string(), Span::dummy(), id);
+    if let Some(sym) = resolver
+        .current_scope
+        .symbols
+        .write()
+        .unwrap()
+        .get_mut("empty_mod")
+    {
+        sym.is_module = true;
+        sym.module_scope = None;
+    }
+    let draw_src = "draw empty_mod";
+    let mut l2 = izel_lexer::Lexer::new(draw_src, SourceId(0));
+    let mut t2 = Vec::new();
+    loop {
+        let tok = l2.next_token();
+        let eof = tok.kind == TokenKind::Eof;
+        t2.push(tok);
+        if eof {
+            break;
+        }
+    }
+    let cst2 = izel_parser::Parser::new(t2, draw_src.to_string()).parse_source_file();
+    resolver.resolve_source_file(&cst2, draw_src);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

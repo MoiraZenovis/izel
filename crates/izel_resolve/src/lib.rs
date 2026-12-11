@@ -73,6 +73,9 @@ impl Scope {
     }
 
     pub fn merge_scope(&self, other: &Scope) {
+        if std::ptr::eq(self, other) {
+            return;
+        }
         let mut symbols = self.symbols.write().unwrap();
         for (name, sym) in other.symbols.read().unwrap().iter() {
             if !symbols.contains_key(name) {
@@ -257,15 +260,11 @@ impl Resolver {
 
     fn resolve_block(&mut self, node: &SyntaxNode, source: &str) {
         let parent = self.current_scope.clone();
-        self.current_scope = Arc::new(Scope::new(Some(parent)));
+        self.current_scope = Arc::new(Scope::new(Some(parent.clone())));
 
         self.resolve_children(node, source);
 
-        if let Some(parent) = self.current_scope.parent.clone() {
-            self.current_scope = parent;
-        } else {
-            self.current_scope = self.root_scope.clone();
-        }
+        self.current_scope = parent;
     }
 
     fn resolve_let_stmt(&mut self, node: &SyntaxNode, source: &str) {
@@ -401,15 +400,11 @@ impl Resolver {
         self.resolve_named_decl_only(node, TokenKind::Forge, source);
 
         let parent = self.current_scope.clone();
-        self.current_scope = Arc::new(Scope::new(Some(parent)));
+        self.current_scope = Arc::new(Scope::new(Some(parent.clone())));
 
         self.resolve_children(node, source);
 
-        if let Some(parent) = self.current_scope.parent.clone() {
-            self.current_scope = parent;
-        } else {
-            self.current_scope = self.root_scope.clone();
-        }
+        self.current_scope = parent;
     }
 
     fn resolve_param(&mut self, node: &SyntaxNode, source: &str) {
