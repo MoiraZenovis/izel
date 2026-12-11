@@ -1139,6 +1139,15 @@ impl Backend {
 
     fn build_inlay_hints(source: &str, requested_range: Range) -> Vec<InlayHint> {
         let tokens = Self::lex_tokens(source);
+        let cst = izel_parser::Parser::new(tokens.clone(), source.to_string()).parse_source_file();
+        let mut resolver = izel_resolve::Resolver::new(None);
+        resolver.resolve_source_file(&cst, source);
+        let mut typeck = izel_typeck::TypeChecker::with_builtins();
+        typeck.span_to_def = resolver.def_ids.clone();
+        let ast = izel_ast_lower::Lowerer::new(source).lower_module(&cst);
+        typeck.check_ast(&ast);
+        let def_ids = resolver.def_ids.read().unwrap();
+
         let mut hints = Vec::new();
 
         for idx in 0..tokens.len() {
@@ -1162,23 +1171,31 @@ impl Backend {
                 continue;
             }
 
-            let ident_range = Self::range_from_bytes(
-                source,
-                tokens[ident_idx].span.lo.0 as usize,
-                tokens[ident_idx].span.hi.0 as usize,
-            );
+            let ident_span = tokens[ident_idx].span;
+            let ident_range =
+                Self::range_from_bytes(source, ident_span.lo.0 as usize, ident_span.hi.0 as usize);
             if !Self::range_contains_position(requested_range, ident_range.start) {
                 continue;
             }
 
+            let inferred_ty = def_ids
+                .get(&ident_span)
+                .and_then(|def_id| typeck.def_types.get(def_id))
+                .map(Self::format_type);
+            let (label, tooltip) = match inferred_ty {
+                Some(ty) => (format!(": {ty}"), format!("Inferred type: {ty}")),
+                None => (
+                    ": ?".to_string(),
+                    "Inferred type unavailable for this binding".to_string(),
+                ),
+            };
+
             hints.push(InlayHint {
                 position: ident_range.end,
-                label: InlayHintLabel::String(": ?".to_string()),
+                label: InlayHintLabel::String(label),
                 kind: Some(InlayHintKind::TYPE),
                 text_edits: None,
-                tooltip: Some(InlayHintTooltip::String(
-                    "Type hint placeholder until full inlay inference is implemented".to_string(),
-                )),
+                tooltip: Some(InlayHintTooltip::String(tooltip)),
                 padding_left: Some(true),
                 padding_right: None,
                 data: None,
@@ -2612,6 +2629,26 @@ mod tests {
             Range::new(Position::new(0, 0), Position::new(1, 0)),
         );
         assert!(hints.is_empty());
+
+        let inferred_hints = Backend::build_inlay_hints(
+            "forge main() { let x = 42; }",
+            Range::new(Position::new(0, 0), Position::new(0, 40)),
+        );
+        assert_eq!(inferred_hints.len(), 1);
+        assert!(matches!(
+            inferred_hints[0].label,
+            InlayHintLabel::String(ref s) if s == ": i32"
+        ));
+
+        let fallback_hints = Backend::build_inlay_hints(
+            "let y",
+            Range::new(Position::new(0, 0), Position::new(0, 10)),
+        );
+        assert_eq!(fallback_hints.len(), 1);
+        assert!(matches!(
+            fallback_hints[0].label,
+            InlayHintLabel::String(ref s) if s == ": ?"
+        ));
 
         assert!(!Backend::is_valid_identifier_name(""));
         assert!(!Backend::is_valid_identifier_name("1abc"));
