@@ -324,3 +324,55 @@ fn cli_compilation_corpus_does_not_panic_or_crash() {
         );
     }
 }
+
+#[test]
+fn cli_emit_supports_intermediate_stages_and_output_file() {
+    let input = temp_file("iz", "forge main() -> int { give 42 }");
+    let input_arg = input.to_string_lossy().to_string();
+
+    for (stage, marker) in [
+        ("tokens", "--- Tokens ---"),
+        ("cst", "--- CST ---"),
+        ("ast", "--- AST ---"),
+        ("hir", "--- HIR ---"),
+        ("mir", "--- MIR ---"),
+        ("llvm-ir", "--- LLVM IR ---"),
+    ] {
+        let output = run_izelc(&["--emit", stage, &input_arg]);
+        assert!(
+            output.status.success(),
+            "--emit {} failed: {}",
+            stage,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(marker),
+            "--emit {} output missing '{}': {}",
+            stage,
+            marker,
+            stdout
+        );
+    }
+
+    let out_file = temp_file("ll", "");
+    let out_arg = out_file.to_string_lossy().to_string();
+    let output = run_izelc(&["--emit", "llvm-ir", "-o", &out_arg, &input_arg]);
+    assert!(
+        output.status.success(),
+        "--emit llvm-ir -o failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written = fs::read_to_string(&out_file).expect("output file should exist");
+    assert!(
+        written.contains("define") && written.contains("main"),
+        "expected LLVM IR in output file, got: {}",
+        written
+    );
+
+    let bad = run_izelc(&["--emit", "unknown_stage", &input_arg]);
+    assert!(!bad.status.success(), "unknown --emit target should fail");
+
+    let _ = fs::remove_file(&input);
+    let _ = fs::remove_file(&out_file);
+}
