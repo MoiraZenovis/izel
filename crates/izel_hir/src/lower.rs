@@ -196,19 +196,46 @@ impl<'a> HirLowerer<'a> {
                 HirExpr::Unary(op.clone(), Box::new(self.lower_expr(inner)), Type::Error)
             }
             ast::Expr::Call(callee, args) => {
-                let callee_hir = self.lower_expr(callee);
-                let mut ret_type = Type::Error;
-                if let HirExpr::Ident(_, def_id, _, _) = &callee_hir {
-                    if let Type::Function { ret, .. } = self.get_type(*def_id) {
-                        ret_type = (*ret).clone();
+                if let ast::Expr::Member(receiver, method, span) = &**callee {
+                    let def_id = self.get_def_id(*span);
+                    let method_ty = self.get_type(def_id);
+                    let ret_type = if let Type::Function { ret, .. } = &method_ty {
+                        (**ret).clone()
+                    } else {
+                        Type::Error
+                    };
+                    let mut all_args = Vec::with_capacity(args.len() + 1);
+                    all_args.push(self.lower_expr(receiver));
+                    all_args.extend(args.iter().map(|a| self.lower_expr(&a.value)));
+                    HirExpr::Call(
+                        Box::new(HirExpr::Ident(method.clone(), def_id, method_ty, *span)),
+                        all_args,
+                        vec![],
+                        ret_type,
+                    )
+                } else {
+                    let callee_hir = self.lower_expr(callee);
+                    let mut ret_type = Type::Error;
+                    if let HirExpr::Ident(_, def_id, _, _) = &callee_hir {
+                        if let Type::Function { ret, .. } = self.get_type(*def_id) {
+                            ret_type = (*ret).clone();
+                        }
                     }
+                    HirExpr::Call(
+                        Box::new(callee_hir),
+                        args.iter().map(|a| self.lower_expr(&a.value)).collect(),
+                        vec![],
+                        ret_type,
+                    )
                 }
-                HirExpr::Call(
-                    Box::new(callee_hir),
-                    args.iter().map(|a| self.lower_expr(&a.value)).collect(),
-                    vec![],
-                    ret_type,
-                )
+            }
+            ast::Expr::Path(segments, _) => {
+                let name = if segments.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    segments.join("::")
+                };
+                HirExpr::Ident(name, DefId(0), Type::Error, Span::dummy())
             }
             ast::Expr::Member(inner, name, span) => {
                 let def_id = self.get_def_id(*span);
@@ -705,7 +732,16 @@ mod tests {
                 )
         ));
 
-        let fallback = ast::Expr::Path(vec!["A".to_string()], vec![]);
+        let path_expr = ast::Expr::Path(vec!["zone".to_string(), "allocator".to_string()], vec![]);
+        assert!(matches!(
+            lowerer.lower_expr(&path_expr),
+            HirExpr::Ident(ref name, _, _, _) if name == "zone::allocator"
+        ));
+
+        let fallback = ast::Expr::Bind {
+            params: vec![],
+            body: Box::new(ast::Expr::Literal(ast::Literal::Nil)),
+        };
         assert!(matches!(
             lowerer.lower_expr(&fallback),
             HirExpr::Literal(ast::Literal::Nil)
