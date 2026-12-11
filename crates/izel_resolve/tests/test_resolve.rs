@@ -427,3 +427,35 @@ fn resolver_zone_expr_ignores_invalid_ident_span_without_panicking() {
     let root = SyntaxNode::new(NodeKind::SourceFile, vec![SyntaxElement::Node(zone_node)]);
     resolver.resolve_source_file(&root, "");
 }
+
+#[test]
+fn resolver_resolves_bind_expr_params() {
+    let source = "forge main() { let f = bind |x, y| x + y; }";
+    let root = parse_source(source);
+    let mut resolver = Resolver::new(None);
+    resolver.resolve_source_file(&root, source);
+    let def_ids = resolver.def_ids.read().unwrap();
+    assert!(!def_ids.is_empty());
+    drop(def_ids);
+
+    // Cover out-of-bounds span in BindExpr parameter token
+    let bad_bind = SyntaxNode::new(
+        NodeKind::BindExpr,
+        vec![
+            SyntaxElement::Token(Token {
+                kind: TokenKind::Bar,
+                span: Span::dummy(),
+            }),
+            SyntaxElement::Token(Token {
+                kind: TokenKind::Ident,
+                span: Span::new(BytePos(999), BytePos(1005), SourceId(0)),
+            }),
+            SyntaxElement::Token(Token {
+                kind: TokenKind::Bar,
+                span: Span::dummy(),
+            }),
+        ],
+    );
+    let wrapper = SyntaxNode::new(NodeKind::SourceFile, vec![SyntaxElement::Node(bad_bind)]);
+    resolver.resolve_source_file(&wrapper, source);
+}

@@ -224,6 +224,7 @@ impl Resolver {
                     NodeKind::Param | NodeKind::ParamPart => self.resolve_param(child_node, source),
                     NodeKind::Block => self.resolve_block(child_node, source),
                     NodeKind::ZoneExpr => self.resolve_zone_expr(child_node, source),
+                    NodeKind::BindExpr => self.resolve_bind_expr(child_node, source),
                     NodeKind::LetStmt => self.resolve_let_stmt(child_node, source),
                     NodeKind::DrawDecl => self.resolve_draw_decl(child_node, source),
                     _ => self.resolve_children(child_node, source),
@@ -278,6 +279,31 @@ impl Resolver {
                         self.current_scope.define(name.to_string(), t.span, id);
                         self.def_ids.write().unwrap().insert(t.span, id);
                         defined_zone = true;
+                    }
+                }
+                SyntaxElement::Node(n) => self.resolve_children(n, source),
+                SyntaxElement::Token(_) => {}
+            }
+        }
+
+        self.current_scope = parent;
+    }
+
+    fn resolve_bind_expr(&mut self, node: &SyntaxNode, source: &str) {
+        let parent = self.current_scope.clone();
+        self.current_scope = Arc::new(Scope::new(Some(parent.clone())));
+
+        let mut in_params = false;
+        for child in &node.children {
+            match child {
+                SyntaxElement::Token(t) if t.kind == TokenKind::Bar => {
+                    in_params = !in_params;
+                }
+                SyntaxElement::Token(t) if in_params && t.kind == TokenKind::Ident => {
+                    if let Some(name) = self.span_text(source, t.span) {
+                        let id = self.next_id();
+                        self.current_scope.define(name.to_string(), t.span, id);
+                        self.def_ids.write().unwrap().insert(t.span, id);
                     }
                 }
                 SyntaxElement::Node(n) => self.resolve_children(n, source),
