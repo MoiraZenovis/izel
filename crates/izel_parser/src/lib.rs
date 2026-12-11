@@ -339,7 +339,12 @@ impl Parser {
         children.push(SyntaxElement::Node(self.parse_type()));
         children.extend(self.eat_trivia());
 
-        children.extend(self.eat_trivia());
+        if self.current_kind() == TokenKind::For {
+            children.push(SyntaxElement::Token(self.bump()));
+            children.extend(self.eat_trivia());
+            children.push(SyntaxElement::Node(self.parse_type()));
+            children.extend(self.eat_trivia());
+        }
         if self.current_kind() == TokenKind::OpenBrace {
             children.push(SyntaxElement::Token(self.bump()));
             while self.current_kind() != TokenKind::CloseBrace

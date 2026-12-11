@@ -1928,6 +1928,9 @@ impl<'a> Lowerer<'a> {
                 }
                 SyntaxElement::Node(n)
                     if n.kind == NodeKind::Type
+                        || n.kind == NodeKind::Ident
+                        || n.kind == NodeKind::PathExpr
+                        || n.kind == NodeKind::SliceType
                         || n.kind == NodeKind::PointerType
                         || n.kind == NodeKind::OptionalType =>
                 {
