@@ -1052,7 +1052,9 @@ impl Parser {
 
     pub fn parse_branch_expr(&mut self, mut children: Vec<SyntaxElement>) -> SyntaxNode {
         children.extend(self.eat_trivia());
-        children.push(SyntaxElement::Node(self.parse_expr(Precedence::Call)));
+        self.condition_expr_depth += 1;
+        children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+        self.condition_expr_depth -= 1;
         children.extend(self.eat_trivia());
         if self.current_kind() != TokenKind::OpenBrace {
             return SyntaxNode::new(NodeKind::BranchExpr, children);
@@ -1115,7 +1117,9 @@ impl Parser {
         if self.current_kind() == TokenKind::In {
             children.push(SyntaxElement::Token(self.bump()));
             children.extend(self.eat_trivia());
-            children.push(SyntaxElement::Node(self.parse_expr(Precedence::Call)));
+            self.condition_expr_depth += 1;
+            children.push(SyntaxElement::Node(self.parse_expr(Precedence::None)));
+            self.condition_expr_depth -= 1;
         }
         children.extend(self.eat_trivia());
         if self.current_kind() == TokenKind::OpenBrace {

@@ -253,6 +253,7 @@ impl Parser {
                 self.parse_seek_expr(children)
             }
             TokenKind::Raw => self.parse_raw_expr(),
+            TokenKind::OpenBrace => self.parse_block(),
             _ => {
                 children.push(SyntaxElement::Token(self.bump()));
                 SyntaxNode::new(NodeKind::Error, children)

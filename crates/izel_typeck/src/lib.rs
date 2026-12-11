@@ -3840,6 +3840,13 @@ mod tests {
             tc3.unify(&plain_i32, &sorted),
             "Should extract i32 from Sorted<i32>"
         );
+
+        let non_witness_value = ast::Expr::Member(
+            Box::new(ast::Expr::Literal(ast::Literal::Int(1))),
+            "value".to_string(),
+            Span::dummy(),
+        );
+        assert!(matches!(tc3.infer_expr(&non_witness_value), Type::Var(_)));
     }
 
     #[test]
