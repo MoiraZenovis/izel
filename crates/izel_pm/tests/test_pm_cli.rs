@@ -541,3 +541,70 @@ exit 0
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cli_bench_with_filter_and_error_paths_cover_remaining_pm_branches() {
+    let root = unique_temp_path("izel-pm-extra");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("target/doc")).unwrap();
+    fs::write(
+        root.join("Izel.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/main.iz"), "forge main() -> i32 { 0 }\n").unwrap();
+    fs::write(root.join("target/doc/index.html"), "<html></html>").unwrap();
+
+    // 1. bench with filter
+    let bench_out = run_izel_pm_in(&["bench", "my_bench"], &root);
+    assert!(bench_out.status.success());
+
+    // 2. doc --open when browser binary is missing in PATH
+    let doc_out = std::process::Command::new(env!("CARGO_BIN_EXE_izel"))
+        .args(["doc", "--open"])
+        .current_dir(&root)
+        .env("PATH", "")
+        .env_remove("IZEL_PM_DRY_RUN")
+        .output()
+        .unwrap();
+    assert!(!doc_out.status.success());
+
+    // 3. run_izelc when izelc cannot be located (isolated copy of izel binary + empty PATH)
+    let isolated_izel = root.join("izel-isolated");
+    fs::copy(env!("CARGO_BIN_EXE_izel"), &isolated_izel).unwrap();
+    let missing_izelc = std::process::Command::new(&isolated_izel)
+        .arg("build")
+        .current_dir(&root)
+        .env("PATH", "")
+        .env("IZEL_PM_IZELC", "/nonexistent/izelc")
+        .env_remove("IZEL_PM_DRY_RUN")
+        .output()
+        .unwrap();
+    assert!(!missing_izelc.status.success());
+    let stderr = String::from_utf8_lossy(&missing_izelc.stderr);
+    assert!(stderr.contains("failed to locate izelc executable"));
+
+    // 4. run_izelc when izelc exits via signal (Unix)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let killer = root.join("killer_izelc.sh");
+        fs::write(&killer, "#!/bin/sh\nkill -9 $$\n").unwrap();
+        let mut perms = fs::metadata(&killer).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&killer, perms).unwrap();
+
+        let sig_out = std::process::Command::new(env!("CARGO_BIN_EXE_izel"))
+            .arg("build")
+            .current_dir(&root)
+            .env("IZEL_PM_IZELC", &killer)
+            .env_remove("IZEL_PM_DRY_RUN")
+            .output()
+            .unwrap();
+        assert!(!sig_out.status.success());
+        let sig_err = String::from_utf8_lossy(&sig_out.stderr);
+        assert!(sig_err.contains("signal"), "unexpected stderr: {sig_err}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
