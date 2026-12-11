@@ -72,7 +72,7 @@ pub fn resolve_dependency_graph(
         for &cand_str in candidates {
             parsed_candidates.push((SemVer::parse(cand_str)?, cand_str));
         }
-        parsed_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        parsed_candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         let reqs = &constraints[&name];
         let chosen = parsed_candidates

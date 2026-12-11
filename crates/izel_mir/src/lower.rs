@@ -259,25 +259,37 @@ impl MirLowerer {
                     "unknown".to_string()
                 };
 
-                if self.check_contracts && callee_name == "divide" && operands.len() >= 2 {
-                    let nz_local =
-                        self.new_local("nz_chk".to_string(), Type::Prim(PrimType::Bool));
-                    self.body.blocks[self.current_block].instructions.push(
-                        Instruction::Assign(
+                let arg1_is_witness = matches!(
+                    args.get(1),
+                    Some(HirExpr::Ident(
+                        _,
+                        _,
+                        Type::Witness(..) | Type::BuiltinWitness(..),
+                        _
+                    ))
+                );
+                if self.check_contracts
+                    && callee_name == "divide"
+                    && operands.len() >= 2
+                    && !arg1_is_witness
+                {
+                    let nz_local = self.new_local("nz_chk".to_string(), Type::Prim(PrimType::Bool));
+                    self.body.blocks[self.current_block]
+                        .instructions
+                        .push(Instruction::Assign(
                             nz_local,
                             Rvalue::Binary(
                                 BinOp::Ne,
                                 operands[1].clone(),
                                 Operand::Constant(Constant::Int(0)),
                             ),
-                        ),
-                    );
-                    self.body.blocks[self.current_block].instructions.push(
-                        Instruction::Assert(
+                        ));
+                    self.body.blocks[self.current_block]
+                        .instructions
+                        .push(Instruction::Assert(
                             Operand::Move(nz_local),
                             "division by zero: NonZero<i32> invariant violated".to_string(),
-                        ),
-                    );
+                        ));
                 }
 
                 if let Type::Prim(PrimType::Void) = ret_ty {
@@ -530,11 +542,13 @@ impl MirLowerer {
                 };
                 let cond_local =
                     self.new_local("each_cond".to_string(), Type::Prim(PrimType::Bool));
-                self.body.blocks[cond_id].instructions.push(Instruction::Call(
-                    Some(cond_local),
-                    cond_callee.to_string(),
-                    vec![iter_op.clone()],
-                ));
+                self.body.blocks[cond_id]
+                    .instructions
+                    .push(Instruction::Call(
+                        Some(cond_local),
+                        cond_callee.to_string(),
+                        vec![iter_op.clone()],
+                    ));
                 self.body
                     .blocks
                     .add_edge(cond_id, body_id, ControlFlow::Conditional(true));
@@ -548,11 +562,13 @@ impl MirLowerer {
                 ));
 
                 let item_local = self.new_local(var.clone(), Type::Prim(PrimType::I32));
-                self.body.blocks[body_id].instructions.push(Instruction::Call(
-                    Some(item_local),
-                    "iter_next".to_string(),
-                    vec![iter_op],
-                ));
+                self.body.blocks[body_id]
+                    .instructions
+                    .push(Instruction::Call(
+                        Some(item_local),
+                        "iter_next".to_string(),
+                        vec![iter_op],
+                    ));
 
                 self.current_block = body_id;
                 self.loop_stack.push((cond_id, exit_id));

@@ -181,7 +181,7 @@ fn generate_documents_shape_fields_scrolls_weaves_duals_and_wards() {
         visibility: ast::Visibility::Open,
         variants: vec![ast::Variant {
             name: "Ready".to_string(),
-            kind: ast::VariantKind::Unit,
+            fields: None,
             span: dummy_span(),
         }],
         attributes: vec![],
@@ -191,9 +191,9 @@ fn generate_documents_shape_fields_scrolls_weaves_duals_and_wards() {
     let weave = ast::Weave {
         name: "Codec".to_string(),
         visibility: ast::Visibility::Open,
-        generic_params: vec![],
-        super_weaves: vec![],
-        items: vec![],
+        parents: vec![],
+        associated_types: vec![],
+        methods: vec![],
         attributes: vec![],
         span: dummy_span(),
     };
@@ -209,7 +209,9 @@ fn generate_documents_shape_fields_scrolls_weaves_duals_and_wards() {
 
     let ward = ast::Ward {
         name: "net".to_string(),
+        visibility: ast::Visibility::Open,
         items: vec![ast::Item::Forge(forge("send", vec![]))],
+        attributes: vec![],
         span: dummy_span(),
     };
 

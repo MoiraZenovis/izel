@@ -132,20 +132,17 @@ fn resolve_diamond_dependencies_unifies_compatible_versions() {
     edges.insert(("a", "1.0.0"), vec![("c", "^1.2.0")]);
     edges.insert(("b", "1.0.0"), vec![("c", "^1.4.0")]);
 
-    let resolved = resolve_dependency_graph(&[("a", "^1.0.0"), ("b", "^1.0.0")], &edges, &available)
-        .expect("diamond dependencies should unify to 1.4.2");
+    let resolved =
+        resolve_dependency_graph(&[("a", "^1.0.0"), ("b", "^1.0.0")], &edges, &available)
+            .expect("diamond dependencies should unify to 1.4.2");
     assert_eq!(resolved.get("c").map(String::as_str), Some("1.4.2"));
 
     // Incompatible diamond constraints must fail cleanly.
     let mut bad_edges = BTreeMap::new();
     bad_edges.insert(("a", "1.0.0"), vec![("c", "^1.0.0")]);
     bad_edges.insert(("b", "1.0.0"), vec![("c", "^2.0.0")]);
-    let err = resolve_dependency_graph(
-        &[("a", "^1.0.0"), ("b", "^1.0.0")],
-        &bad_edges,
-        &available,
-    )
-    .expect_err("conflicting diamond versions should error");
+    let err = resolve_dependency_graph(&[("a", "^1.0.0"), ("b", "^1.0.0")], &bad_edges, &available)
+        .expect_err("conflicting diamond versions should error");
     assert!(err.contains("Version conflict for package 'c'"));
 }
 
@@ -166,7 +163,10 @@ fn resolve_with_cache_handles_offline_hits_misses_and_online_fallback() {
 
     let mut deps = HashMap::new();
     deps.insert("std".to_string(), Dependency::Version("1.0.0".to_string()));
-    deps.insert("local".to_string(), Dependency::Path("../local".to_string()));
+    deps.insert(
+        "local".to_string(),
+        Dependency::Path("../local".to_string()),
+    );
     let registry = RegistryConfig::default();
 
     let offline_hit = resolve_with_cache(&deps, &registry, &cache_dir, true)

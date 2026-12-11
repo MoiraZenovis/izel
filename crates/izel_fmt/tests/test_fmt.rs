@@ -21,7 +21,7 @@ fn format_source_normalizes_operator_spacing_and_newline() {
 
 #[test]
 fn format_source_preserves_ast_semantics() {
-    use izel_ast_lower::AstLowerer;
+    use izel_ast_lower::Lowerer;
     use izel_lexer::{Lexer, TokenKind};
     use izel_parser::ast::{AlphaEq, Item};
     use izel_parser::Parser;
@@ -40,10 +40,11 @@ fn format_source_preserves_ast_semantics() {
         }
         let mut parser = Parser::new(tokens, src.to_string());
         let root = parser.parse_source_file();
-        AstLowerer::new(src).lower_module(&root)
+        Lowerer::new(src).lower_module(&root)
     }
 
-    let source = "forge compute(a:i32,b:i32)->i32{let sum=a+b;given sum>10{give sum*2}else{give sum+1}}";
+    let source =
+        "forge compute(a:i32,b:i32)->i32{let sum=a+b;given sum>10{give sum*2}else{give sum+1}}";
     let formatted = format_source(source);
 
     let before = parse_and_lower(source);

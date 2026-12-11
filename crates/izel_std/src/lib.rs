@@ -324,7 +324,10 @@ mod tests {
                     "shape DirEntry",
                 ],
             ),
-            ("path.iz", &["shape Path", "shape PathBuf", "impl Path", "impl PathBuf"]),
+            (
+                "path.iz",
+                &["shape Path", "shape PathBuf", "impl Path", "impl PathBuf"],
+            ),
             (
                 "env.iz",
                 &[
@@ -335,7 +338,15 @@ mod tests {
                     "forge temp_dir",
                 ],
             ),
-            ("os.iz", &["OS-specific extensions", "shape OsString", "forge family", "forge exit"]),
+            (
+                "os.iz",
+                &[
+                    "OS-specific extensions",
+                    "shape OsString",
+                    "forge family",
+                    "forge exit",
+                ],
+            ),
             ("ffi.iz", &["shape CStr", "shape CString"]),
         ];
 

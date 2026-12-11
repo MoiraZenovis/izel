@@ -2951,15 +2951,23 @@ mod tests {
         let module = context.create_module("ieee754_floats");
         let builder = context.create_builder();
 
-        let fn_ty = context.f64_type().fn_type(&[], false);
+        let fn_ty = context.f64_type().fn_type(
+            &[
+                context.f32_type().into(),
+                context.f32_type().into(),
+                context.f64_type().into(),
+                context.f64_type().into(),
+            ],
+            false,
+        );
         let function = module.add_function("float_ops", fn_ty, None);
         let entry = context.append_basic_block(function, "entry");
         builder.position_at_end(entry);
 
         let mut mir_codegen = MirCodegen::new(&context, &module, &builder);
 
-        let f32_a = context.f32_type().const_float(1.5).into();
-        let f32_b = context.f32_type().const_float(2.25).into();
+        let f32_a = function.get_nth_param(0).expect("f32_a");
+        let f32_b = function.get_nth_param(1).expect("f32_b");
         for op in [
             BinOp::Add,
             BinOp::Sub,
@@ -2972,8 +2980,8 @@ mod tests {
         }
         let _ = mir_codegen.gen_un_op(UnOp::Neg, f32_a)?;
 
-        let f64_a = context.f64_type().const_float(3.5).into();
-        let f64_b = context.f64_type().const_float(0.5).into();
+        let f64_a = function.get_nth_param(2).expect("f64_a");
+        let f64_b = function.get_nth_param(3).expect("f64_b");
         let sum64 = mir_codegen.gen_bin_op(BinOp::Add, f64_a, f64_b)?;
         let _ = mir_codegen.gen_bin_op(BinOp::Div, sum64, f64_b)?;
         builder.build_return(Some(&sum64))?;
@@ -2995,7 +3003,7 @@ mod tests {
     fn test_codegen_ffi_memcpy_and_malloc_null_pointer_in_raw() -> Result<()> {
         let context = Context::create();
         let codegen = Codegen::new(&context, "ffi_raw_interop", "");
-        let ptr_ty = context.ptr_type(inkwell::AddressSpace::from(0));
+        let ptr_ty = context.i8_type().ptr_type(inkwell::AddressSpace::from(0));
         let i64_ty = context.i64_type();
         let shape_ty = context.struct_type(
             &[context.i32_type().into(), context.i32_type().into()],
@@ -3032,9 +3040,7 @@ mod tests {
         codegen.builder.build_return(Some(&alloc_ptr))?;
 
         codegen.builder.position_at_end(null_bb);
-        codegen
-            .builder
-            .build_return(Some(&ptr_ty.const_null()))?;
+        codegen.builder.build_return(Some(&ptr_ty.const_null()))?;
 
         let ir = codegen.emit_llvm_ir();
         assert!(ir.contains("@malloc"));

@@ -4605,27 +4605,20 @@ mod tests {
 
     #[test]
     fn lower_cascade_10_level_chain_and_custom_message_override() {
-        let tok = |kind: TokenKind, text: &str| {
-            SyntaxElement::Token(izel_lexer::Token::new(kind, Span::dummy(), text.to_string()))
-        };
-        let node = |kind: NodeKind, children: Vec<SyntaxElement>| {
-            SyntaxElement::Node(SyntaxNode::new(kind, children))
-        };
-
-        // Build a 10-level deep `!` cascade chain in CST and verify all 10 levels lower.
-        let mut current = node(NodeKind::Ident, vec![tok(TokenKind::Ident, "leaf")]);
-        for _ in 0..10 {
-            current = node(
-                NodeKind::CascadeExpr,
-                vec![current, tok(TokenKind::Bang, "!")],
-            );
+        fn lower_expr_src(src: &str) -> ast::Expr {
+            let tokens = tokenize(src);
+            let mut parser = Parser::new(tokens, src.to_string());
+            parser.source = src.to_string();
+            let cst = parser.parse_source_file();
+            let module = Lowerer::new(src).lower_module(&cst);
+            match module.items.into_iter().next().expect("forge item") {
+                ast::Item::Forge(f) => *f.body.expect("body").expr.expect("expr"),
+                _ => panic!("expected forge"),
+            }
         }
-        let lowerer = AstLowerer::new("leaf!!!!!!!!!!");
-        let lowered_chain = match current {
-            SyntaxElement::Node(ref n) => lowerer.lower_expr(n),
-            _ => unreachable!(),
-        };
 
+        // Build a 10-level deep `!` cascade chain and verify all 10 levels lower.
+        let lowered_chain = lower_expr_src("forge f() { leaf!!!!!!!!!! }");
         let mut depth = 0;
         let mut cursor = &lowered_chain;
         while let ast::Expr::Cascade { expr, context } = cursor {
@@ -4636,26 +4629,14 @@ mod tests {
         assert_eq!(depth, 10);
 
         // Verify `result! or "custom"` overrides the cascade context at that level.
-        let override_cst = SyntaxNode::new(
-            NodeKind::CascadeExpr,
-            vec![
-                node(NodeKind::Ident, vec![tok(TokenKind::Ident, "result")]),
-                tok(TokenKind::Bang, "!"),
-                tok(TokenKind::Or, "or"),
-                node(
-                    NodeKind::Literal,
-                    vec![tok(TokenKind::StrLit, "\"custom\"")],
-                ),
-            ],
-        );
-        let override_expr = lowerer.lower_expr(&override_cst);
+        let override_expr = lower_expr_src(r#"forge f() { result! or "custom" }"#);
         match override_expr {
             ast::Expr::Cascade { expr, context } => {
                 assert!(matches!(*expr, ast::Expr::Ident(ref name, _) if name == "result"));
                 let ctx = context.expect("or override should populate context");
                 assert!(matches!(
                     *ctx,
-                    ast::Expr::Literal(ast::Literal::Str(ref msg)) if msg == "custom"
+                    ast::Expr::Literal(ast::Literal::Str(ref msg)) if msg == "\"custom\""
                 ));
             }
             _ => panic!("expected Cascade expr"),

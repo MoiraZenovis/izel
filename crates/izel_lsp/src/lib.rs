@@ -2407,7 +2407,7 @@ mod tests {
     #[test]
     fn build_diagnostics_completes_within_100ms_budget() {
         let start = std::time::Instant::now();
-        let diags = Backend::build_diagnostics("forge main() { let x }");
+        let diags = Backend::build_diagnostics("echo { let x }");
         let elapsed = start.elapsed();
         assert!(!diags.is_empty());
         assert!(

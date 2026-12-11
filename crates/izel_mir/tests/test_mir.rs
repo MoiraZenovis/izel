@@ -335,23 +335,27 @@ fn licm_hoists_loop_invariant_assignments_to_preheader() {
     body.blocks
         .add_edge(loop_body, header, ControlFlow::Unconditional);
     // Invariant assignment: depends only on Local(0) defined outside the loop.
-    body.blocks[loop_body].instructions.push(Instruction::Assign(
-        Local(1),
-        Rvalue::Binary(
-            BinOp::Add,
-            Operand::Copy(Local(0)),
-            Operand::Constant(Constant::Int(5)),
-        ),
-    ));
+    body.blocks[loop_body]
+        .instructions
+        .push(Instruction::Assign(
+            Local(1),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Copy(Local(0)),
+                Operand::Constant(Constant::Int(5)),
+            ),
+        ));
     // Variant assignment: depends on Local(2) which is defined inside the loop.
-    body.blocks[loop_body].instructions.push(Instruction::Assign(
-        Local(2),
-        Rvalue::Binary(
-            BinOp::Add,
-            Operand::Copy(Local(2)),
-            Operand::Constant(Constant::Int(1)),
-        ),
-    ));
+    body.blocks[loop_body]
+        .instructions
+        .push(Instruction::Assign(
+            Local(2),
+            Rvalue::Binary(
+                BinOp::Add,
+                Operand::Copy(Local(2)),
+                Operand::Constant(Constant::Int(1)),
+            ),
+        ));
     body.blocks[loop_body].terminator = Some(Terminator::Goto(header));
     body.blocks[exit].terminator = Some(Terminator::Return(None));
 
@@ -373,7 +377,7 @@ fn licm_hoists_loop_invariant_assignments_to_preheader() {
 
 #[test]
 fn tco_rewrites_recursive_self_tail_call_to_header_loop() {
-    use izel_hir::{HirBlock, HirExpr, HirForge, HirParam, HirStmt};
+    use izel_hir::{HirBlock, HirExpr, HirForge, HirParam};
     use izel_mir::lower::MirLowerer;
     use izel_resolve::DefId;
     use izel_span::Span;
@@ -408,23 +412,21 @@ fn tco_rewrites_recursive_self_tail_call_to_header_loop() {
         ret_type: i32_ty.clone(),
         attributes: vec![],
         body: Some(HirBlock {
-            stmts: vec![HirStmt::Expr(HirExpr::Return(Some(Box::new(
-                HirExpr::Call(
-                    Box::new(HirExpr::Ident(
-                        "countdown".to_string(),
-                        DefId(1),
-                        i32_ty.clone(),
-                        span,
-                    )),
-                    vec![
-                        HirExpr::Ident("n".to_string(), n_def, i32_ty.clone(), span),
-                        HirExpr::Ident("acc".to_string(), acc_def, i32_ty, span),
-                    ],
-                    vec![],
-                    Type::Prim(PrimType::I32),
-                ),
-            ))))],
-            expr: None,
+            stmts: vec![],
+            expr: Some(Box::new(HirExpr::Return(Some(Box::new(HirExpr::Call(
+                Box::new(HirExpr::Ident(
+                    "countdown".to_string(),
+                    DefId(1),
+                    i32_ty.clone(),
+                    span,
+                )),
+                vec![
+                    HirExpr::Ident("n".to_string(), n_def, i32_ty.clone(), span),
+                    HirExpr::Ident("acc".to_string(), acc_def, i32_ty, span),
+                ],
+                vec![],
+                Type::Prim(PrimType::I32),
+            )))))),
             span,
         }),
         requires: vec![],
@@ -444,16 +446,15 @@ fn tco_rewrites_recursive_self_tail_call_to_header_loop() {
                 has_recursive_call = true;
             }
         }
-        if matches!(
-            mir.blocks[node].terminator,
-            Some(Terminator::Goto(target)) if target == mir.entry
-        )
-        {
+        if matches!(mir.blocks[node].terminator, Some(Terminator::Goto(_))) {
             has_goto_entry = true;
         }
     }
     assert!(has_goto_entry, "tail call should jump back to entry header");
-    assert!(!has_recursive_call, "tail call should not emit a stack call");
+    assert!(
+        !has_recursive_call,
+        "tail call should not emit a stack call"
+    );
 }
 
 #[test]

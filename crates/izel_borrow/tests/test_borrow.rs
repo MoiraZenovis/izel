@@ -1,5 +1,5 @@
 use izel_borrow::BorrowChecker;
-use izel_mir::{Constant, Instruction, Local, LocalData, MirBody, Operand, Rvalue};
+use izel_mir::{Constant, Instruction, Local, LocalData, MirBody, Operand, Rvalue, Terminator};
 use izel_typeck::type_system::{PrimType, Type};
 
 #[test]
@@ -409,8 +409,10 @@ fn borrow_checker_rejects_returning_reference_to_local() {
         local_val,
         Rvalue::Use(Operand::Constant(Constant::Int(42))),
     ));
-    bb.instructions
-        .push(Instruction::Assign(ref_local, Rvalue::Ref(local_val, false)));
+    bb.instructions.push(Instruction::Assign(
+        ref_local,
+        Rvalue::Ref(local_val, false),
+    ));
     bb.instructions.push(Instruction::Assign(
         copied_ref,
         Rvalue::Use(Operand::Copy(ref_local)),
@@ -519,8 +521,10 @@ fn borrow_checker_rejects_passing_zone_slice_to_tide_flow() {
         slice_buf,
         Rvalue::Use(Operand::Constant(Constant::Int(10))),
     ));
-    bb.instructions
-        .push(Instruction::Assign(slice_ref, Rvalue::Ref(slice_buf, false)));
+    bb.instructions.push(Instruction::Assign(
+        slice_ref,
+        Rvalue::Ref(slice_buf, false),
+    ));
     bb.instructions.push(Instruction::Call(
         None,
         "tide_spawn".to_string(),
@@ -568,11 +572,17 @@ fn borrow_checker_allows_move_in_one_branch_and_use_in_sibling_branch() {
 
     let entry = mir.entry;
     let then_bb = mir.blocks.add_node(BasicBlock {
-        instructions: vec![Instruction::Assign(sink_then, Rvalue::Use(Operand::Move(owned)))],
+        instructions: vec![Instruction::Assign(
+            sink_then,
+            Rvalue::Use(Operand::Move(owned)),
+        )],
         terminator: Some(Terminator::Return(None)),
     });
     let else_bb = mir.blocks.add_node(BasicBlock {
-        instructions: vec![Instruction::Assign(sink_else, Rvalue::Use(Operand::Move(owned)))],
+        instructions: vec![Instruction::Assign(
+            sink_else,
+            Rvalue::Use(Operand::Move(owned)),
+        )],
         terminator: Some(Terminator::Return(None)),
     });
 
@@ -588,8 +598,10 @@ fn borrow_checker_allows_move_in_one_branch_and_use_in_sibling_branch() {
             else_bb,
         ));
     }
-    mir.blocks.add_edge(entry, then_bb, ControlFlow::Unconditional);
-    mir.blocks.add_edge(entry, else_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(entry, then_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(entry, else_bb, ControlFlow::Unconditional);
 
     let mut checker = BorrowChecker::new();
     assert!(
@@ -634,7 +646,10 @@ fn borrow_checker_rejects_partial_branch_initialization_at_join() {
         terminator: None,
     });
     let join_bb = mir.blocks.add_node(BasicBlock {
-        instructions: vec![Instruction::Assign(out, Rvalue::Use(Operand::Copy(maybe_init)))],
+        instructions: vec![Instruction::Assign(
+            out,
+            Rvalue::Use(Operand::Copy(maybe_init)),
+        )],
         terminator: Some(Terminator::Return(Some(Operand::Copy(out)))),
     });
 
@@ -648,10 +663,14 @@ fn borrow_checker_rejects_partial_branch_initialization_at_join() {
     }
     mir.blocks.node_weight_mut(then_bb).unwrap().terminator = Some(Terminator::Goto(join_bb));
     mir.blocks.node_weight_mut(else_bb).unwrap().terminator = Some(Terminator::Goto(join_bb));
-    mir.blocks.add_edge(entry, then_bb, ControlFlow::Unconditional);
-    mir.blocks.add_edge(entry, else_bb, ControlFlow::Unconditional);
-    mir.blocks.add_edge(then_bb, join_bb, ControlFlow::Unconditional);
-    mir.blocks.add_edge(else_bb, join_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(entry, then_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(entry, else_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(then_bb, join_bb, ControlFlow::Unconditional);
+    mir.blocks
+        .add_edge(else_bb, join_bb, ControlFlow::Unconditional);
 
     let mut checker = BorrowChecker::new();
     let errors = checker

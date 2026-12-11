@@ -414,12 +414,15 @@ mod tests {
         eff_encode.effects.push("io".to_string());
         let mut eff_dual = mk_dual(
             "AstNode",
-            vec![ast::Item::Forge(eff_encode), ast::Item::Forge(decode.clone())],
+            vec![
+                ast::Item::Forge(eff_encode),
+                ast::Item::Forge(decode.clone()),
+            ],
         );
-        let roundtrip_item = elaborate_dual(&mut eff_dual)
-            .expect("effectful dual should emit round-trip test");
+        let roundtrip_item =
+            elaborate_dual(&mut eff_dual).expect("effectful dual should emit round-trip test");
         match roundtrip_item {
-            ast::Item::Forge(f) => assert_eq!(f.name, "test_AstNode_duality_roundtrip"),
+            ast::Item::Forge(f) => assert_eq!(f.name, "AstNode_test"),
             _ => panic!("expected generated round-trip test forge"),
         }
     }

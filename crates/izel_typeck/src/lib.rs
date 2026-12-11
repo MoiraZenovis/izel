@@ -7445,8 +7445,10 @@ mod tests {
             span,
         };
         // i32 satisfies A, but NOT B.
-        tc.trait_impls
-            .insert("A".to_string(), vec![(Type::Prim(PrimType::I32), empty_impl.clone())]);
+        tc.trait_impls.insert(
+            "A".to_string(),
+            vec![(Type::Prim(PrimType::I32), empty_impl.clone())],
+        );
 
         let t_var = tc.new_var();
         tc.verify_bound(&t_var, "A");
@@ -7474,11 +7476,11 @@ mod tests {
                 outer_adt.clone(),
                 ast::Impl {
                     target: ast::Type::Path(vec!["Outer".to_string()], vec![]),
-                    weave: Some("Container".to_string()),
+                    weave: Some(ast::Type::Path(vec!["Container".to_string()], vec![])),
                     items: vec![ast::Item::Alias(ast::Alias {
                         name: "Inner".to_string(),
                         visibility: ast::Visibility::Open,
-                        ty: ast::Type::Path(vec!["InnerTy".to_string()], vec![]),
+                        ty: ast::Type::Prim("i32".to_string()),
                         attributes: vec![],
                         span,
                     })],
@@ -7494,9 +7496,14 @@ mod tests {
         );
         // Inner resolves cleanly via Type::Assoc chain without panicking or losing outer wrapper.
         let resolved_inner = match &nested_assoc {
-            Type::Assoc(base, _) => tc.resolve_assoc_type(base, "Inner"),
-            _ => None,
+            Type::Assoc(inner_box, _) => match inner_box.as_ref() {
+                Type::Assoc(outer_base, inner_name) => {
+                    tc.resolve_assoc_type(outer_base, inner_name)
+                }
+                _ => Type::Error,
+            },
+            _ => Type::Error,
         };
-        assert!(resolved_inner.is_some());
+        assert_eq!(resolved_inner, Type::Prim(PrimType::I32));
     }
 }
