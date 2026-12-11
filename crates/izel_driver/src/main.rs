@@ -140,11 +140,16 @@ fn main() -> Result<()> {
         for item in items {
             match item {
                 izel_hir::HirItem::Forge(f) => {
-                    let mir = mir_lowerer.lower_forge(f);
+                    let mut mir = mir_lowerer.lower_forge(f);
                     if let Err(errors) = borrow_checker.check(&mir) {
                         for err in errors {
                             eprintln!("Borrow Check Error in '{}': {}", f.name, err);
                         }
+                    }
+                    if f.body.is_some() {
+                        izel_mir::optim::PipelineFusion::run(&mut mir);
+                        izel_mir::optim::Licm::run(&mut mir);
+                        izel_mir::optim::Dce::run(&mut mir);
                     }
                     mir_bodies.insert(f.def_id, mir.clone());
                 }
