@@ -54,6 +54,8 @@ izel_codegen = { path = "crates/izel_codegen" }
 izel_session = { path = "crates/izel_session" }
 izel_borrow = { path = "crates/izel_borrow" }
 izel_fmt = { path = "crates/izel_fmt" }
+izel_lint = { path = "crates/izel_lint" }
+izel_doc = { path = "crates/izel_doc" }
 izel_lsp = { path = "crates/izel_lsp" }
 izel_pm = { path = "crates/izel_pm" }
 izel_hir = { path = "crates/izel_hir" }

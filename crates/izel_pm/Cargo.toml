@@ -9,6 +9,13 @@ description = "Package manager and dependency resolver for Izel."
 
 [dependencies]
 winnow = { workspace = true }
+izel_span = { workspace = true }
+izel_lexer = { workspace = true }
+izel_parser = { workspace = true }
+izel_ast_lower = { workspace = true }
+izel_fmt = { workspace = true }
+izel_lint = { workspace = true }
+izel_doc = { workspace = true }
 
 [[bin]]
 name = "izel"
