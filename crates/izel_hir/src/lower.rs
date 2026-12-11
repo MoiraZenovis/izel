@@ -205,7 +205,45 @@ impl<'a> HirLowerer<'a> {
                         Type::Error
                     };
                     let mut all_args = Vec::with_capacity(args.len() + 1);
-                    all_args.push(self.lower_expr(receiver));
+                    let mut receiver_hir = self.lower_expr(receiver);
+                    let should_borrow_receiver = match &method_ty {
+                        Type::Function { params, .. } => {
+                            matches!(params.first(), Some(Type::Pointer(..)))
+                        }
+                        Type::Error => {
+                            let is_zone_alloc = matches!(
+                                &**receiver,
+                                ast::Expr::Ident(name, _) if name == "zone" && method == "allocator"
+                            );
+                            !is_zone_alloc
+                                && matches!(
+                                    &receiver_hir,
+                                    HirExpr::Ident(_, _, ty, _) if !matches!(ty, Type::Pointer(..))
+                                )
+                        }
+                        _ => false,
+                    };
+                    if should_borrow_receiver {
+                        let is_mut = matches!(
+                            &method_ty,
+                            Type::Function { params, .. }
+                                if matches!(params.first(), Some(Type::Pointer(_, true, _)))
+                        );
+                        let inner_ty = match &receiver_hir {
+                            HirExpr::Ident(_, _, ty, _) => ty.clone(),
+                            _ => Type::Error,
+                        };
+                        receiver_hir = HirExpr::Unary(
+                            ast::UnaryOp::Ref(is_mut),
+                            Box::new(receiver_hir),
+                            Type::Pointer(
+                                Box::new(inner_ty),
+                                is_mut,
+                                izel_typeck::type_system::Lifetime::Anonymous(0),
+                            ),
+                        );
+                    }
+                    all_args.push(receiver_hir);
                     all_args.extend(args.iter().map(|a| self.lower_expr(&a.value)));
                     HirExpr::Call(
                         Box::new(HirExpr::Ident(method.clone(), def_id, method_ty, *span)),

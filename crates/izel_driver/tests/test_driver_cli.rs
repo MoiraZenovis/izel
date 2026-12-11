@@ -376,3 +376,29 @@ fn cli_emit_supports_intermediate_stages_and_output_file() {
     let _ = fs::remove_file(&input);
     let _ = fs::remove_file(&out_file);
 }
+
+#[test]
+fn cli_method_calls_borrow_receiver_without_copy_errors() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for rel in [
+        "examples/collections_test.iz",
+        "sample_applications/018_warehouse_slot_optimizer.iz",
+    ] {
+        let path = repo_root.join(rel);
+        let arg = path.to_string_lossy().to_string();
+        let output = run_izelc(&[&arg]);
+        assert!(
+            output.status.success(),
+            "izelc failed for {}: {}",
+            rel,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("Borrow Check Error"),
+            "unexpected borrow check error for {}:\n{}",
+            rel,
+            stderr
+        );
+    }
+}
