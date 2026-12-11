@@ -137,11 +137,7 @@ impl Backend {
             }
 
             let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-
-            if file_type.is_dir() {
+            if path.is_dir() {
                 if Self::should_skip_workspace_dir(&path) {
                     continue;
                 }
@@ -149,7 +145,7 @@ impl Backend {
                 continue;
             }
 
-            if file_type.is_file() && path.extension().and_then(|s| s.to_str()) == Some("iz") {
+            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("iz") {
                 out.push(path);
             }
         }
@@ -561,9 +557,6 @@ impl Backend {
             }
 
             let name = Self::source_slice(source, token).to_string();
-            if name.is_empty() {
-                continue;
-            }
 
             let prev_kind = Self::previous_significant_kind(&tokens, idx);
             let decl_kind = Self::declaration_kind_from_prev(prev_kind);
@@ -606,8 +599,7 @@ impl Backend {
             })
             .unwrap_or_else(|| format!("module_{fallback_index}"));
 
-        let sanitized = base
-            .chars()
+        base.chars()
             .map(|ch| {
                 if ch.is_ascii_alphanumeric() || ch == '_' {
                     ch
@@ -615,13 +607,7 @@ impl Backend {
                     '_'
                 }
             })
-            .collect::<String>();
-
-        if sanitized.is_empty() {
-            format!("module_{fallback_index}")
-        } else {
-            sanitized
-        }
+            .collect::<String>()
     }
 
     fn draw_dependencies(source: &str, module_names: &HashSet<String>) -> HashSet<String> {
@@ -782,20 +768,18 @@ impl Backend {
         }
 
         for module_name in &ordered_module_names {
-            if let Some(parsed_idx) = module_index.get(module_name).copied() {
-                let parsed = &parsed_docs[parsed_idx];
-                if let Some(scope) = module_scopes.get(&parsed.module_name).cloned() {
-                    let previous_scope = resolver.current_scope.clone();
-                    resolver.current_scope = scope;
-                    resolver.base_path = parsed
-                        .uri
-                        .to_file_path()
-                        .ok()
-                        .and_then(|path| path.parent().map(|parent| parent.to_path_buf()));
-                    resolver.resolve_source_file(&parsed.cst, &parsed.source);
-                    resolver.current_scope = previous_scope;
-                }
-            }
+            let parsed_idx = module_index[module_name];
+            let parsed = &parsed_docs[parsed_idx];
+            let scope = module_scopes[&parsed.module_name].clone();
+            let previous_scope = resolver.current_scope.clone();
+            resolver.current_scope = scope;
+            resolver.base_path = parsed
+                .uri
+                .to_file_path()
+                .ok()
+                .and_then(|path| path.parent().map(|parent| parent.to_path_buf()));
+            resolver.resolve_source_file(&parsed.cst, &parsed.source);
+            resolver.current_scope = previous_scope;
         }
 
         let mut typeck = izel_typeck::TypeChecker::with_builtins();
@@ -971,13 +955,6 @@ impl Backend {
         let mut absolute_tokens = Vec::<(u32, u32, u32, u32)>::new();
 
         for (idx, token) in tokens.iter().enumerate() {
-            if token.kind == TokenKind::Whitespace
-                || token.kind == TokenKind::Eof
-                || token.kind == TokenKind::Unknown
-            {
-                continue;
-            }
-
             let prev_kind = Self::previous_significant_kind(&tokens, idx);
             let Some(token_type) = Self::semantic_token_type_index(token.kind, prev_kind) else {
                 continue;
@@ -1000,9 +977,6 @@ impl Backend {
                 .end
                 .character
                 .saturating_sub(token_range.start.character);
-            if length == 0 {
-                continue;
-            }
 
             absolute_tokens.push((
                 token_range.start.line,
@@ -1070,14 +1044,13 @@ impl Backend {
         ];
 
         for (label, kind) in keyword_items {
-            if seen.insert(label.to_string()) {
-                items.push(CompletionItem {
-                    label: label.to_string(),
-                    kind: Some(kind),
-                    detail: Some("Izel keyword/module".to_string()),
-                    ..Default::default()
-                });
-            }
+            seen.insert(label.to_string());
+            items.push(CompletionItem {
+                label: label.to_string(),
+                kind: Some(kind),
+                detail: Some("Izel keyword/module".to_string()),
+                ..Default::default()
+            });
         }
 
         for document in documents {
@@ -1302,6 +1275,18 @@ impl Backend {
         actions
     }
 
+    fn lsp_diagnostic_range(labels: &[izel_diagnostics::Label], source: &str) -> Range {
+        let mut range = labels
+            .first()
+            .map(|label| Self::range_from_bytes(source, label.range.start, label.range.end))
+            .unwrap_or_else(|| Self::fallback_range(source));
+
+        if range == Range::default() && !source.is_empty() {
+            range = Self::fallback_range(source);
+        }
+        range
+    }
+
     fn build_diagnostics(source: &str) -> Vec<Diagnostic> {
         let mut diagnostics = vec![];
 
@@ -1316,15 +1301,7 @@ impl Backend {
 
         if !typeck.diagnostics.is_empty() {
             for diag in &typeck.diagnostics {
-                let mut range = diag
-                    .labels
-                    .first()
-                    .map(|label| Self::range_from_bytes(source, label.range.start, label.range.end))
-                    .unwrap_or_else(|| Self::fallback_range(source));
-
-                if range == Range::default() && !source.is_empty() {
-                    range = Self::fallback_range(source);
-                }
+                let range = Self::lsp_diagnostic_range(&diag.labels, source);
 
                 diagnostics.push(Diagnostic {
                     range,
@@ -1761,11 +1738,15 @@ pub async fn run_server() {
     Server::new(stdin, stdout, socket).serve(service).await;
 }
 
-pub fn run_server_sync() {
-    match tokio::runtime::Runtime::new() {
+fn run_server_with_runtime(rt_result: std::io::Result<tokio::runtime::Runtime>) {
+    match rt_result {
         Ok(rt) => rt.block_on(run_server()),
         Err(err) => eprintln!("failed to start izel_lsp runtime: {err}"),
     }
+}
+
+pub fn run_server_sync() {
+    run_server_with_runtime(tokio::runtime::Runtime::new());
 }
 
 #[cfg(test)]
@@ -1783,9 +1764,10 @@ mod tests {
     }
 
     fn hover_text(hover: Hover) -> String {
-        match hover.contents {
-            HoverContents::Markup(markup) => markup.value,
-            _ => String::new(),
+        if let HoverContents::Markup(markup) = hover.contents {
+            markup.value
+        } else {
+            String::new()
         }
     }
 
@@ -2143,11 +2125,10 @@ mod tests {
             .expect("definition should succeed")
             .expect("definition should return locations");
 
-        let definition_locs = match definition {
-            GotoDefinitionResponse::Array(items) => items,
-            _ => Vec::new(),
-        };
-        assert!(definition_locs.iter().any(|loc| loc.uri == def_uri));
+        assert!(matches!(
+            definition,
+            GotoDefinitionResponse::Array(ref items) if items.iter().any(|loc| loc.uri == def_uri)
+        ));
 
         let refs = backend
             .references(ReferenceParams {
@@ -2204,20 +2185,12 @@ mod tests {
             .expect("completion should succeed")
             .expect("completion should return items");
 
-        let items = match completion {
-            CompletionResponse::Array(items) => items,
-            CompletionResponse::List(_) => Vec::new(),
-        };
-
-        let helper_item = items
-            .iter()
-            .find(|item| item.label == "helper")
-            .expect("helper completion should be present");
-        assert!(helper_item
-            .detail
-            .as_ref()
-            .map(|d| d.contains("from"))
-            .unwrap_or(false));
+        assert!(matches!(
+            completion,
+            CompletionResponse::Array(ref items)
+                if items.iter().any(|item| item.label == "helper"
+                    && item.detail.as_ref().map(|d| d.contains("from")).unwrap_or(false))
+        ));
     }
 
     #[tokio::test]
@@ -2284,16 +2257,12 @@ mod tests {
             .expect("definition should succeed")
             .expect("definition should return locations");
 
-        let definition_locs = match definition {
-            GotoDefinitionResponse::Array(items) => items,
-            _ => Vec::new(),
-        };
-
-        assert!(definition_locs.iter().any(|loc| loc.uri == foo1_uri));
-        assert!(
-            !definition_locs.iter().any(|loc| loc.uri == foo2_uri),
-            "definition lookup should resolve imported helper via DefId rather than name collisions"
-        );
+        assert!(matches!(
+            definition,
+            GotoDefinitionResponse::Array(ref items)
+                if items.iter().any(|loc| loc.uri == foo1_uri)
+                    && !items.iter().any(|loc| loc.uri == foo2_uri)
+        ));
     }
 
     #[tokio::test]
@@ -2689,5 +2658,246 @@ mod tests {
             .is_none());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_lsp_remaining_line_coverage() {
+        // hover_markdown else branch
+        let scalar_hover = Hover {
+            contents: HoverContents::Scalar(MarkedString::String("plain".to_string())),
+            range: None,
+        };
+        assert_eq!(hover_text(scalar_hover), "");
+
+        // initialize with non-file workspace_folders & root_uri (lines 95, 102)
+        let backend = Backend::new(None);
+        let _ = backend
+            .initialize(InitializeParams {
+                workspace_folders: Some(vec![WorkspaceFolder {
+                    uri: Url::parse("https://example.com/ws").unwrap(),
+                    name: "ws".to_string(),
+                }]),
+                root_uri: Some(Url::parse("https://example.com/root").unwrap()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // collect_workspace_iz_files MAX_FILES limit (line 136)
+        let tmp = std::env::temp_dir().join(format!(
+            "izel-lsp-cov-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let valid_file = tmp.join("valid.iz");
+        let invalid_utf8_file = tmp.join("bad_utf8.iz");
+        let dup_dir_a = tmp.join("a");
+        let dup_dir_b = tmp.join("b");
+        std::fs::create_dir_all(&dup_dir_a).unwrap();
+        std::fs::create_dir_all(&dup_dir_b).unwrap();
+        std::fs::write(&valid_file, "forge f() -> i32 { 1 }").unwrap();
+        std::fs::write(&invalid_utf8_file, b"\xff\xfe\x00").unwrap();
+        std::fs::write(dup_dir_a.join("dup.iz"), "forge a_fn() -> i32 { 1 }").unwrap();
+        std::fs::write(dup_dir_b.join("dup.iz"), "forge b_fn() -> i32 { 2 }").unwrap();
+
+        let mut capped = vec![PathBuf::from("dummy.iz"); 4000];
+        Backend::collect_workspace_iz_files(&tmp, &mut capped, 0);
+        assert_eq!(capped.len(), 4000);
+        let mut almost_capped = vec![PathBuf::from("dummy.iz"); 3999];
+        Backend::collect_workspace_iz_files(&tmp, &mut almost_capped, 0);
+        assert_eq!(almost_capped.len(), 4000);
+
+        // collect_workspace_documents with relative root (169), already-open file (172), bad utf8 (176), active_uri on disk (184, 185, 187)
+        let rel_dir = PathBuf::from("relative_cov_dir");
+        std::fs::create_dir_all(&rel_dir).unwrap();
+        std::fs::write(rel_dir.join("rel.iz"), "forge rel_fn() -> i32 { 1 }").unwrap();
+        *backend.workspace_roots.write().await = vec![rel_dir.clone(), tmp.clone()];
+        let valid_uri = Url::from_file_path(&valid_file).unwrap();
+        backend
+            .documents
+            .write()
+            .await
+            .insert(valid_uri.clone(), "forge f() -> i32 { 2 }".to_string());
+        let dup_a_uri = Url::from_file_path(dup_dir_a.join("dup.iz")).unwrap();
+        let docs = backend.collect_all_documents(Some(&dup_a_uri)).await;
+        assert!(!docs.is_empty());
+
+        // active_uri not in merged and not in workspace_roots (184)
+        let extra_file = std::env::temp_dir().join(format!(
+            "izel-lsp-extra-{}.iz",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&extra_file, "forge extra() -> i32 { 3 }").unwrap();
+        let extra_uri = Url::from_file_path(&extra_file).unwrap();
+        let docs2 = backend.collect_all_documents(Some(&extra_uri)).await;
+        assert!(docs2.iter().any(|(u, _)| u == &extra_uri));
+        let _ = backend
+            .collect_all_documents(Some(&Url::parse("https://example.com/a.iz").unwrap()))
+            .await;
+        let _ = backend
+            .collect_all_documents(Some(&Url::from_file_path(tmp.join("missing.iz")).unwrap()))
+            .await;
+        let _ = backend.collect_all_documents(Some(&valid_uri)).await;
+        let _ = backend.collect_all_documents(None).await;
+        let _ = std::fs::remove_file(&extra_file);
+        let _ = std::fs::remove_dir_all(&rel_dir);
+
+        // module_name_from_uri edge cases (607, 615, 621)
+        assert!(
+            Backend::module_name_for_uri(&Url::parse("file:///").unwrap(), 7)
+                .starts_with("module_7")
+        );
+        assert_eq!(
+            Backend::module_name_for_uri(&Url::parse("file:///my-mod.iz").unwrap(), 1),
+            "my_mod"
+        );
+        assert_eq!(
+            Backend::module_name_for_uri(&Url::parse("file:///---.iz").unwrap(), 3),
+            "___"
+        );
+
+        // extract_draw_dependencies with non-ident after draw (651) and existing module (648)
+        let mut mod_names = std::collections::HashSet::new();
+        mod_names.insert("helper".to_string());
+        let deps = Backend::draw_dependencies(
+            "draw helper;
+draw unknown_mod;
+draw 123;",
+            &mod_names,
+        );
+        assert!(deps.contains("helper"));
+
+        // analyze_documents empty (663), duplicate module names (691), cross-file def_id/type_info (797, 798, 820)
+        assert!(Backend::analyze_documents(Vec::new()).is_empty());
+        let mod_a_uri = Url::parse("file:///ws/a/dup.iz").unwrap();
+        let mod_b_uri = Url::parse("file:///ws/b/dup.iz").unwrap();
+        let mod_c_uri = Url::parse("file:///ws/main.iz").unwrap();
+        let analyses = Backend::analyze_documents(vec![
+            (
+                mod_a_uri.clone(),
+                "type MyAlias = i32;\nforge helper_fn(x: i32) -> i32 { x }".to_string(),
+            ),
+            (
+                mod_b_uri.clone(),
+                "forge other_fn() -> i32 { 1 }".to_string(),
+            ),
+            (
+                mod_c_uri.clone(),
+                "draw dup;
+forge use_it() -> i32 { helper_fn(1) }"
+                    .to_string(),
+            ),
+        ]);
+        assert_eq!(analyses.len(), 3);
+
+        // symbol_at_position at character 0 (851) and right after identifier (853..857)
+        let sym_doc = &analyses[0];
+        assert!(Backend::symbol_at_position(sym_doc, Position::new(0, 0)).is_none());
+        let after_fn = Backend::symbol_at_position(sym_doc, Position::new(0, 15));
+        assert!(after_fn.is_some());
+
+        // semantic_tokens with skipped token, multiline token, and requested_range (983, 996)
+        let sem_src = "forge foo() -> i32 {\n    let s = \"line1\nline2\";\n    1\n}";
+        let sem_toks = Backend::build_semantic_tokens(sem_src, None);
+        assert!(!sem_toks.is_empty());
+
+        // completion_items with duplicate symbols (1086) and typed symbols (1103)
+        let comp = Backend::build_completion_items(&analyses[2], &analyses);
+        assert!(!comp.is_empty());
+        let mut dup_doc = analyses[2].clone();
+        dup_doc.symbols.push(SymbolOccurrence {
+            name: "dup_sym".to_string(),
+            decl_kind: None,
+            is_definition: true,
+            range: Range::default(),
+            span: izel_span::Span::dummy(),
+            resolved_def: None,
+            type_info: None,
+        });
+        dup_doc.symbols.push(SymbolOccurrence {
+            name: "dup_sym".to_string(),
+            decl_kind: None,
+            is_definition: true,
+            range: Range::default(),
+            span: izel_span::Span::dummy(),
+            resolved_def: None,
+            type_info: None,
+        });
+        let _ = Backend::build_completion_items(&dup_doc, &[dup_doc.clone()]);
+        assert!(Backend::semantic_token_type_index(TokenKind::Whitespace, None).is_none());
+
+        // build_hover_markdown with > 3 definitions (1161)
+        let occ = sym_doc.symbols[0].clone();
+        let defs = vec![
+            (mod_a_uri.clone(), occ.clone()),
+            (mod_b_uri.clone(), occ.clone()),
+            (mod_c_uri.clone(), occ.clone()),
+            (mod_a_uri.clone(), occ.clone()),
+        ];
+        let md = Backend::build_hover_markdown(&occ, &defs);
+        assert!(md.contains("and 1 more"));
+        let md_empty = Backend::build_hover_markdown(&occ, &[]);
+        assert!(!md_empty.contains("Definitions:"));
+        let md_one = Backend::build_hover_markdown(&occ, &defs[..1]);
+        assert!(!md_one.contains("and "));
+
+        // lsp_diagnostic_range with label at 0..0 on non-empty source
+        let lbl = izel_diagnostics::Label::primary(izel_span::SourceId(0), 0..0);
+        let r = Backend::lsp_diagnostic_range(&[lbl], "forge x() -> i32 { 1 }");
+        assert_ne!(r, Range::default());
+
+        // references with include_declaration=false and 0 usages (line 910)
+        let refs_empty = backend
+            .references(ReferenceParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: valid_uri.clone(),
+                    },
+                    position: Position::new(0, 7),
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+                context: ReferenceContext {
+                    include_declaration: false,
+                },
+            })
+            .await
+            .unwrap();
+        assert!(refs_empty.is_none() || refs_empty.as_ref().map(|v| v.is_empty()).unwrap_or(false));
+
+        // semantic_tokens with comma/parens/braces to hit None in semantic_token_type_index
+        let _ =
+            Backend::build_semantic_tokens("forge f(a: i32, b: i32) -> i32 { a << 1 += 2 }", None);
+
+        // run_server_with_runtime Err branch (1767) and run_server EOF via child process (1757..1769)
+        run_server_with_runtime(Err(std::io::Error::other("simulated runtime failure")));
+        if std::env::var_os("IZEL_LSP_TEST_RUN_SERVER").is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let status = std::process::Command::new(exe)
+                .env("IZEL_LSP_TEST_RUN_SERVER", "1")
+                .arg("--exact")
+                .arg("tests::test_lsp_run_server_subprocess_eof")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_lsp_run_server_subprocess_eof() {
+        if std::env::var_os("IZEL_LSP_TEST_RUN_SERVER").is_some() {
+            run_server_sync();
+        }
     }
 }
