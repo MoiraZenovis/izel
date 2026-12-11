@@ -1,13 +1,15 @@
-use crate::Pass;
+use crate::pass::Pass;
+use izel_mir::optim::Escape;
+use izel_mir::MirBody;
 
 pub struct EscapePass;
 
-impl<IR> Pass<IR> for EscapePass {
+impl Pass<MirBody> for EscapePass {
     fn name(&self) -> &str {
         "escape"
     }
 
-    fn run(&self, _ir: &mut IR) -> bool {
-        false
+    fn run(&self, ir: &mut MirBody) -> bool {
+        Escape::run_changed(ir)
     }
 }

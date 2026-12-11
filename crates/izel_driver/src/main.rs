@@ -202,10 +202,7 @@ fn main() -> Result<()> {
                         }
                     }
                     if f.body.is_some() {
-                        izel_mir::optim::ConstFold::run(&mut mir);
-                        izel_mir::optim::PipelineFusion::run(&mut mir);
-                        izel_mir::optim::Licm::run(&mut mir);
-                        izel_mir::optim::Dce::run(&mut mir);
+                        izel_opt::optimize_mir(&mut mir);
                     }
                     mir_bodies.insert(f.def_id, mir.clone());
                 }

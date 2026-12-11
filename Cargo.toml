@@ -49,6 +49,7 @@ izel_lexer = { path = "crates/izel_lexer" }
 izel_ast_lower = { path = "crates/izel_ast_lower" }
 izel_typeck = { path = "crates/izel_typeck" }
 izel_mir = { path = "crates/izel_mir" }
+izel_opt = { path = "crates/izel_opt" }
 izel_codegen = { path = "crates/izel_codegen" }
 izel_session = { path = "crates/izel_session" }
 izel_borrow = { path = "crates/izel_borrow" }

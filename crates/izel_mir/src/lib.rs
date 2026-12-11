@@ -62,7 +62,7 @@ pub struct Place {
     // Add projections later for fields/deref
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Rvalue {
     Use(Operand),
     Binary(BinOp, Operand, Operand),
@@ -70,14 +70,14 @@ pub enum Rvalue {
     Ref(Local, bool), // bool is mut
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Operand {
     Copy(Local),
     Move(Local),
     Constant(Constant),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Constant {
     Int(i128),
     Float(f64),
@@ -85,7 +85,7 @@ pub enum Constant {
     Str(String),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Add,
     Sub,
@@ -99,7 +99,7 @@ pub enum BinOp {
     Ge,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnOp {
     Not,
     Neg,

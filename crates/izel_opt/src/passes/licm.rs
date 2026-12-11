@@ -1,13 +1,15 @@
-use crate::Pass;
+use crate::pass::Pass;
+use izel_mir::optim::Licm;
+use izel_mir::MirBody;
 
 pub struct LicmPass;
 
-impl<IR> Pass<IR> for LicmPass {
+impl Pass<MirBody> for LicmPass {
     fn name(&self) -> &str {
         "licm"
     }
 
-    fn run(&self, _ir: &mut IR) -> bool {
-        false
+    fn run(&self, ir: &mut MirBody) -> bool {
+        Licm::run_changed(ir)
     }
 }

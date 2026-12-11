@@ -1,13 +1,15 @@
-use crate::Pass;
+use crate::pass::Pass;
+use izel_mir::optim::Gvn;
+use izel_mir::MirBody;
 
 pub struct GvnPass;
 
-impl<IR> Pass<IR> for GvnPass {
+impl Pass<MirBody> for GvnPass {
     fn name(&self) -> &str {
         "gvn"
     }
 
-    fn run(&self, _ir: &mut IR) -> bool {
-        false
+    fn run(&self, ir: &mut MirBody) -> bool {
+        Gvn::run_changed(ir)
     }
 }

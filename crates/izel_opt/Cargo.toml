@@ -8,3 +8,7 @@ repository.workspace = true
 description.workspace = true
 
 [dependencies]
+izel_mir = { workspace = true }
+
+[dev-dependencies]
+izel_typeck = { workspace = true }
