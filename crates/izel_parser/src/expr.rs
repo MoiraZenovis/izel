@@ -552,4 +552,12 @@ mod tests {
             .iter()
             .any(|child| matches!(child, SyntaxElement::Token(t) if t.kind == TokenKind::Ident)));
     }
+
+    #[test]
+    fn test_parse_expr_recovery_and_missing_ident_paths() {
+        for src in ["m!(1", "foo::", "foo.", "foo?.", "seek { 1 } catch { 2 }"] {
+            let node = parse_test_expr(src, Precedence::None);
+            assert!(!node.children.is_empty());
+        }
+    }
 }

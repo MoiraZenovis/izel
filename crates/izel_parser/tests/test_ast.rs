@@ -452,3 +452,20 @@ fn alpha_eq_option_and_mismatch_paths_are_exercised() {
     assert!(arm_no_guard.alpha_eq(&arm_no_guard.clone()));
     assert!(!arm_no_guard.alpha_eq(&arm_with_guard));
 }
+
+#[test]
+fn stmt_assign_alpha_eq_checks_target_and_expr() {
+    use izel_parser::ast::{AlphaEq, Expr, Literal, Stmt};
+    use izel_span::Span;
+    let s1 = Stmt::Assign {
+        target: Expr::Ident("x".to_string(), Span::dummy()),
+        expr: Expr::Literal(Literal::Int(1)),
+        span: Span::dummy(),
+    };
+    let s2 = Stmt::Assign {
+        target: Expr::Ident("x".to_string(), Span::dummy()),
+        expr: Expr::Literal(Literal::Int(1)),
+        span: Span::dummy(),
+    };
+    assert!(s1.alpha_eq(&s2));
+}
